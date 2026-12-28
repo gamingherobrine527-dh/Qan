@@ -1,0 +1,6 @@
+{
+  "name": "Qan",
+  "description": "Personal productivity suite featuring an Instagram usage heatmap, interactive screen time ring, monthly finance tracker, drag-to-reschedule calendar and alarms, and a tactile half-vinyl turntable music player.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
