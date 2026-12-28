@@ -94,14 +94,28 @@ object UsageStatsHelper {
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }
-        val stats = usm.queryUsageStats(
-            UsageStatsManager.INTERVAL_DAILY,
-            cal.timeInMillis,
-            System.currentTimeMillis()
-        )
-        return stats
-            .filter { it.packageName in packages }
-            .groupBy { it.packageName }
-            .mapValues { (_, list) -> (list.sumOf { it.totalTimeInForeground } / 60_000L).toInt() }
+        return queryForegroundMinutes(usm, cal.timeInMillis, System.currentTimeMillis(), packages)
+    }
+
+    /** Returns last 24 hours' foreground minutes per selected package (useful right after midnight). */
+    fun getLast24HoursAppUsageMinutes(context: Context, packages: Set<String>): Map<String, Int> {
+        if (!hasUsageAccess(context) || packages.isEmpty()) return emptyMap()
+        val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+        val end = System.currentTimeMillis()
+        val start = end - 86_400_000L
+        return queryForegroundMinutes(usm, start, end, packages)
+    }
+
+    private fun queryForegroundMinutes(
+        usm: UsageStatsManager,
+        startMs: Long,
+        endMs: Long,
+        packages: Set<String>
+    ): Map<String, Int> {
+        val aggregated = usm.queryAndAggregateUsageStats(startMs, endMs)
+        return packages.associateWith { pkg ->
+            val ms = aggregated[pkg]?.totalTimeInForeground ?: 0L
+            (ms / 60_000L).toInt()
+        }.filterValues { it > 0 }
     }
 }

@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -110,6 +111,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -278,14 +280,16 @@ private fun QanAppRoot() {
         mutableStateOf(saved?.toList()?.sorted() ?: listOf("Qan Morning"))
     }
     var hasUsageAccess by remember { mutableStateOf(UsageStatsHelper.hasUsageAccess(context)) }
+    var usageRefreshTick by remember { mutableIntStateOf(0) }
 
-    // Refresh Usage Access and finance totals whenever returning from system Settings
+    // Refresh Usage Access, foreground stats, and finance totals whenever returning from system Settings
     var monthReceived by remember { mutableFloatStateOf(prefs.getFloat("month_received", 0f)) }
     var monthSpent by remember { mutableFloatStateOf(prefs.getFloat("month_spent", 0f)) }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasUsageAccess = UsageStatsHelper.hasUsageAccess(context)
+                usageRefreshTick++
                 monthReceived = prefs.getFloat("month_received", 0f)
                 monthSpent = prefs.getFloat("month_spent", 0f)
             }
@@ -512,6 +516,7 @@ private fun QanAppRoot() {
                     selectedPackages = selectedPackages,
                     appStars = appStars,
                     hasUsageAccess = hasUsageAccess,
+                    usageRefreshTick = usageRefreshTick,
                     monthReceived = monthReceived,
                     monthSpent = monthSpent,
                     currentTrack = currentTrack,
@@ -525,6 +530,10 @@ private fun QanAppRoot() {
                     onNextTrack = { stepTrack(1) },
                     onSeekDelta = { delta -> seekBySeconds(delta) },
                     onChooseApps = { showAppPicker = true },
+                    onOpenScreenTime = {
+                        usageRefreshTick++
+                        activeTab = "screentime"
+                    },
                     onGrantUsageAccess = { UsageStatsHelper.openUsageAccessSettings(context) },
                     onOpenFinance = { activeTab = "finance" }
                 )
@@ -534,6 +543,7 @@ private fun QanAppRoot() {
                     selectedPackages = selectedPackages,
                     appStars = appStars,
                     hasUsageAccess = hasUsageAccess,
+                    usageRefreshTick = usageRefreshTick,
                     onChooseApps = { showAppPicker = true },
                     onGrantUsageAccess = { UsageStatsHelper.openUsageAccessSettings(context) }
                 )
@@ -644,6 +654,7 @@ private fun QanAppRoot() {
             onDismiss = { fanExpanded = false },
             onNavigate = { route ->
                 fanExpanded = false
+                if (route == "home" || route == "screentime") usageRefreshTick++
                 activeTab = route
             }
         )
@@ -656,12 +667,16 @@ private fun QanAppRoot() {
                 onUpdate = { nextSelected, nextStars ->
                     selectedPackages = nextSelected
                     appStars = nextStars
+                    usageRefreshTick++
                     prefs.edit()
                         .putStringSet("selected_packages", nextSelected)
                         .putString("app_stars", saveAppStarsMap(nextStars))
                         .apply()
                 },
-                onDismiss = { showAppPicker = false }
+                onDismiss = {
+                    usageRefreshTick++
+                    showAppPicker = false
+                }
             )
         }
     }
@@ -674,6 +689,7 @@ private fun HomeContent(
     selectedPackages: Set<String>,
     appStars: Map<String, Int>,
     hasUsageAccess: Boolean,
+    usageRefreshTick: Int,
     monthReceived: Float,
     monthSpent: Float,
     currentTrack: LocalAudioTrack?,
@@ -687,33 +703,44 @@ private fun HomeContent(
     onNextTrack: () -> Unit,
     onSeekDelta: (Float) -> Unit,
     onChooseApps: () -> Unit,
+    onOpenScreenTime: () -> Unit,
     onGrantUsageAccess: () -> Unit,
     onOpenFinance: () -> Unit
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
 
+    // Cached labels so Ring Breakdown displays readable app names (Instagram, YouTube, etc.)
+    val appLabels = remember(usageRefreshTick) {
+        UsageStatsHelper.getInstalledApps(context).associate { it.packageName to it.label }
+    }
+
     // Only query real UsageStatsManager data when apps are selected AND Usage Access is granted
     val targetPackages = remember(selectedPackages, appStars) {
         val starred = appStars.filter { it.value > 0 && it.key in selectedPackages }.keys
         if (starred.isNotEmpty()) starred else selectedPackages
     }
-    val dailyMinutes = remember(targetPackages, hasUsageAccess) {
+    val dailyMinutes = remember(targetPackages, hasUsageAccess, usageRefreshTick) {
         if (targetPackages.isNotEmpty() && hasUsageAccess) {
             UsageStatsHelper.getStarredAppsHeatmapMinutes(context, targetPackages, 140)
         } else {
             emptyList()
         }
     }
+    val todayUsageMap = remember(selectedPackages, hasUsageAccess, usageRefreshTick) {
+        if (selectedPackages.isNotEmpty() && hasUsageAccess) {
+            UsageStatsHelper.getTodayAppUsageMinutes(context, selectedPackages)
+        } else {
+            emptyMap()
+        }
+    }
 
-    // Proportional vinyl sizing from bounded width & available height (works on phone portrait & tablet landscape)
+    // True top half-circle vinyl disc sizing (250–300dp target on phone, capped cleanly on tablets)
     val contentHorizontalPadding = 20.dp
-    val usableWidth = (boundedWidth - contentHorizontalPadding * 2).coerceAtLeast(240.dp)
-    val maxDiscByWidth = (usableWidth - 116.dp).coerceIn(200.dp, 316.dp)
-    val maxDiscByHeight = ((availableHeight - 88.dp) * 0.48f).coerceIn(196.dp, 316.dp)
+    val usableWidth = (boundedWidth - contentHorizontalPadding * 2).coerceAtLeast(280.dp)
+    val maxDiscByWidth = (usableWidth - 88.dp).coerceIn(232.dp, 316.dp)
+    val maxDiscByHeight = ((availableHeight - 84.dp) * 0.44f).coerceIn(220.dp, 316.dp)
     val discDiameter = minOf(maxDiscByWidth, maxDiscByHeight)
-    val discRadius = discDiameter / 2f
-    val row3MinHeight = maxOf(164.dp, discRadius + 24.dp)
 
     Column(
         modifier = Modifier
@@ -722,7 +749,7 @@ private fun HomeContent(
             .verticalScroll(rememberScrollState())
             .heightIn(min = availableHeight)
             .padding(horizontal = contentHorizontalPadding)
-            .padding(top = 14.dp, bottom = 92.dp),
+            .padding(top = 24.dp, bottom = 78.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
         // Row 1 — Activity Heatmap (strict empty state, zero fake data)
@@ -923,30 +950,57 @@ private fun HomeContent(
             }
         }
 
-        // Row 2 — Screen Time "Choose apps" box (Left) + Money Received/Spent Cards (Right)
+        // Row 2 — SwiftPieces Ring Breakdown Donut Chart (Left) + Money Received/Spent Cards (Right)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 14.dp),
+                .padding(vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .aspectRatio(1f)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Color(0xFFF9FAFB))
-                    .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(20.dp))
-                    .clickable { onChooseApps() },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    if (selectedPackages.isEmpty()) "Choose apps" else "${selectedPackages.size} apps",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFF171717)
-                )
+            if (selectedPackages.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .aspectRatio(1f)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color(0xFFF9FAFB))
+                        .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(20.dp))
+                        .clickable { onChooseApps() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "Choose apps",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF171717)
+                    )
+                }
+            } else {
+                val ringSlices = remember(selectedPackages, todayUsageMap, appLabels) {
+                    buildRingSlices(selectedPackages, todayUsageMap, appLabels)
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .aspectRatio(1f)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color(0xF5FFFFFF))
+                        .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(20.dp))
+                        .padding(10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    RingBreakdownChart(
+                        slices = ringSlices,
+                        selectedCount = selectedPackages.size,
+                        strokeWidth = 17.dp,
+                        onLongPress = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onOpenScreenTime()
+                        },
+                        onCenterTap = { onChooseApps() }
+                    )
+                }
             }
 
             Column(
@@ -966,12 +1020,10 @@ private fun HomeContent(
             }
         }
 
-        // Row 3 — Unclipped Top Half-Circle Interactive Vinyl Disc Player
+        // Row 3 — True Top Half-Circle Interactive Vinyl Disc Player (no stray line, unclipped semicircle)
         HalfCircleVinylRow(
             discDiameter = discDiameter,
-            minHeight = row3MinHeight,
             isPlaying = isPlaying,
-            progressRatio = if (durationMs > 0) (currentPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
             vinylRotation = vinylRotation,
             onRotateVinyl = onRotateVinyl,
             onTogglePlay = onTogglePlay,
@@ -982,12 +1034,214 @@ private fun HomeContent(
     }
 }
 
+private data class RingSlice(
+    val packageName: String,
+    val label: String,
+    val minutes: Int,
+    val color: Color
+)
+
+private val RING_PALETTE = listOf(
+    Color(0xFFEF4444),
+    Color(0xFF38BDF8),
+    Color(0xFF10B981),
+    Color(0xFFF59E0B),
+    Color(0xFF7C3AED),
+    Color(0xFFF97316),
+    Color(0xFF0EA5E9),
+    Color(0xFF171717),
+    Color(0xFFEC4899),
+    Color(0xFF14B8A6)
+)
+
+private fun buildRingSlices(
+    selectedPackages: Set<String>,
+    usageMap: Map<String, Int>,
+    appLabels: Map<String, String>
+): List<RingSlice> = selectedPackages
+    .mapNotNull { pkg ->
+        val mins = usageMap[pkg] ?: 0
+        if (mins <= 0) return@mapNotNull null
+        val label = appLabels[pkg]?.takeIf { it.isNotBlank() } ?: pkg.substringAfterLast('.')
+        Triple(pkg, label, mins)
+    }
+    .sortedByDescending { it.third }
+    .mapIndexed { idx, (pkg, label, mins) ->
+        RingSlice(
+            packageName = pkg,
+            label = label,
+            minutes = mins,
+            color = RING_PALETTE[idx % RING_PALETTE.size]
+        )
+    }
+
+@Composable
+private fun RingBreakdownChart(
+    slices: List<RingSlice>,
+    selectedCount: Int,
+    strokeWidth: Dp,
+    onLongPress: (() -> Unit)? = null,
+    onCenterTap: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val haptic = LocalHapticFeedback.current
+    val totalMinutes = remember(slices) { slices.sumOf { it.minutes } }
+    var activeSliceIdx by remember(slices) { mutableIntStateOf(-1) }
+
+    val sliceAngles = remember(slices, totalMinutes) {
+        if (totalMinutes <= 0) emptyList()
+        else {
+            val gapDeg = if (slices.size > 1) minOf(20f, (360f / slices.size) * 0.35f) else 0f
+            var cursor = -90f
+            slices.map { slice ->
+                val rawSweep = (slice.minutes.toFloat() / totalMinutes.toFloat()) * 360f
+                val sweep = (rawSweep - gapDeg).coerceAtLeast(1.5f)
+                val start = cursor + gapDeg / 2f
+                cursor += rawSweep
+                start to sweep
+            }
+        }
+    }
+
+    fun pickSliceAt(pos: Offset, size: Size): Int {
+        if (sliceAngles.isEmpty()) return -1
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        var deg = Math.toDegrees(atan2((pos.y - cy).toDouble(), (pos.x - cx).toDouble())).toFloat()
+        deg = (deg + 90f + 360f) % 360f // 0° at top, clockwise
+        var acc = 0f
+        slices.forEachIndexed { idx, s ->
+            val sweep = (s.minutes.toFloat() / totalMinutes.toFloat()) * 360f
+            if (deg >= acc && deg <= acc + sweep) return idx
+            acc += sweep
+        }
+        return slices.lastIndex
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .pointerInput(slices, onLongPress, onCenterTap) {
+                detectTapGestures(
+                    onLongPress = { onLongPress?.invoke() },
+                    onTap = { pos ->
+                        val dx = pos.x - size.width / 2f
+                        val dy = pos.y - size.height / 2f
+                        val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                        val innerRadius = minOf(size.width, size.height) * 0.27f
+                        if (dist < innerRadius && onCenterTap != null) {
+                            onCenterTap()
+                        } else if (slices.isNotEmpty()) {
+                            val picked = pickSliceAt(pos, Size(size.width.toFloat(), size.height.toFloat()))
+                            if (picked >= 0) {
+                                activeSliceIdx = if (activeSliceIdx == picked) -1 else picked
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        } else {
+                            onCenterTap?.invoke()
+                        }
+                    }
+                )
+            }
+            .pointerInput(slices) {
+                if (slices.isNotEmpty()) {
+                    detectDragGestures(
+                        onDragStart = { start ->
+                            val picked = pickSliceAt(start, Size(size.width.toFloat(), size.height.toFloat()))
+                            if (picked != activeSliceIdx) {
+                                activeSliceIdx = picked
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        },
+                        onDrag = { change, _ ->
+                            val picked = pickSliceAt(change.position, Size(size.width.toFloat(), size.height.toFloat()))
+                            if (picked != activeSliceIdx) {
+                                activeSliceIdx = picked
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        }
+                    )
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize(0.84f)) {
+            val baseStroke = strokeWidth.toPx()
+            val inset = baseStroke / 2f + 2f
+            val diameter = minOf(size.width, size.height) - inset * 2f
+            if (diameter <= 0f) return@Canvas
+            val topLeft = Offset((size.width - diameter) / 2f, (size.height - diameter) / 2f)
+            val arcSize = Size(diameter, diameter)
+
+            // Always draw neutral light-gray base ring track (stays visible even at 0m!)
+            drawArc(
+                color = Color(0xFFE5E7EB),
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = topLeft,
+                size = arcSize,
+                style = Stroke(width = baseStroke, cap = StrokeCap.Round)
+            )
+
+            // Distinct colored rounded-end slices when usage > 0
+            if (totalMinutes > 0) {
+                sliceAngles.forEachIndexed { idx, (startAngle, sweepAngle) ->
+                    val isActive = idx == activeSliceIdx
+                    val dimmed = activeSliceIdx >= 0 && !isActive
+                    val sliceColor = if (dimmed) slices[idx].color.copy(alpha = 0.30f) else slices[idx].color
+                    val stroke = if (isActive) baseStroke + 4f else baseStroke
+                    drawArc(
+                        color = sliceColor,
+                        startAngle = startAngle,
+                        sweepAngle = sweepAngle,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = stroke, cap = StrokeCap.Round)
+                    )
+                }
+            }
+        }
+
+        // Center hole readout (active scrubbed slice OR total duration + app count)
+        val activeSlice = slices.getOrNull(activeSliceIdx)
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            if (activeSlice != null) {
+                Text(
+                    activeSlice.label,
+                    fontSize = 11.sp,
+                    color = Color(0xFF737373),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    formatMinutes(activeSlice.minutes),
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = activeSlice.color
+                )
+            } else {
+                Text(
+                    formatMinutes(totalMinutes),
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF171717)
+                )
+                Text(
+                    "$selectedCount ${if (selectedCount == 1) "app" else "apps"}",
+                    fontSize = 11.sp,
+                    color = Color(0xFF737373)
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun HalfCircleVinylRow(
     discDiameter: Dp,
-    minHeight: Dp,
     isPlaying: Boolean,
-    progressRatio: Float,
     vinylRotation: Float,
     onRotateVinyl: (Float) -> Unit,
     onTogglePlay: () -> Unit,
@@ -1012,9 +1266,9 @@ private fun HalfCircleVinylRow(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = minHeight)
+            .height(discRadius + 16.dp)
     ) {
-        // Fleeting scrub feedback pill shown only while actively dragging
+        // Fleeting scrub feedback pill shown only while actively rotating the disc
         if (isScrubbing && abs(scrubDeltaSec) >= 0.05f) {
             Box(
                 modifier = Modifier
@@ -1034,13 +1288,14 @@ private fun HalfCircleVinylRow(
             }
         }
 
-        // Far-left Previous button (icon only, safe clearance from edge gesture back zone)
+        // Far-left Previous button (icon only, aligned near lower half of semicircle)
         IconButton(
             onClick = onPrev,
             modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(top = 12.dp)
-                .size(44.dp)
+                .align(Alignment.BottomStart)
+                .zIndex(2f)
+                .padding(bottom = 14.dp)
+                .size(42.dp)
                 .shadow(4.dp, CircleShape)
                 .clip(CircleShape)
                 .background(Color(0xF5FFFFFF))
@@ -1049,13 +1304,14 @@ private fun HalfCircleVinylRow(
             SkipIcon(forward = false, color = Color(0xFF171717), modifier = Modifier.size(18.dp))
         }
 
-        // Far-right Next button (icon only, safe clearance from edge gesture back zone)
+        // Far-right Next button (icon only, aligned near lower half of semicircle)
         IconButton(
             onClick = onNext,
             modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(top = 12.dp)
-                .size(44.dp)
+                .align(Alignment.BottomEnd)
+                .zIndex(2f)
+                .padding(bottom = 14.dp)
+                .size(42.dp)
                 .shadow(4.dp, CircleShape)
                 .clip(CircleShape)
                 .background(Color(0xF5FFFFFF))
@@ -1064,128 +1320,110 @@ private fun HalfCircleVinylRow(
             SkipIcon(forward = true, color = Color(0xFF171717), modifier = Modifier.size(18.dp))
         }
 
-        // Unclipped top-half circular vinyl disc stage
-        Column(
-            modifier = Modifier.align(Alignment.BottomCenter),
-            horizontalAlignment = Alignment.CenterHorizontally
+        // Exact top 50% semicircle box: unbounded child prevents Compose from squashing height!
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .width(discDiameter)
+                .height(discRadius)
+                .clipToBounds()
         ) {
             Box(
                 modifier = Modifier
-                    .width(discDiameter + 12.dp)
-                    .height(discRadius + 14.dp)
-                    .clipToBounds(),
-                contentAlignment = Alignment.BottomCenter
+                    .wrapContentSize(align = Alignment.TopCenter, unbounded = true)
+                    .size(discDiameter)
+                    .offset(y = 0.dp)
+                    .pointerInput(Unit) {
+                        detectTapGestures {
+                            shimmerTrigger++
+                            onTogglePlay()
+                        }
+                    }
+                    .pointerInput(Unit) {
+                        detectDragGestures(
+                            onDragStart = { start ->
+                                isScrubbing = true
+                                scrubDeltaSec = 0f
+                                val c = Offset(size.width / 2f, size.height / 2f)
+                                lastAngle = Math.toDegrees(
+                                    atan2((start.y - c.y).toDouble(), (start.x - c.x).toDouble())
+                                ).toFloat()
+                            },
+                            onDragEnd = { isScrubbing = false },
+                            onDragCancel = { isScrubbing = false },
+                            onDrag = { change, _ ->
+                                change.consume()
+                                val c = Offset(size.width / 2f, size.height / 2f)
+                                val next = Math.toDegrees(
+                                    atan2((change.position.y - c.y).toDouble(), (change.position.x - c.x).toDouble())
+                                ).toFloat()
+                                var delta = (next - lastAngle) % 360f
+                                if (delta > 180f) delta -= 360f
+                                if (delta <= -180f) delta += 360f
+                                lastAngle = next
+                                val seekDelta = (delta / 360f) * 10f // 360° = 10s
+                                scrubDeltaSec += seekDelta
+                                onRotateVinyl(delta)
+                                onSeekDelta(seekDelta)
+                            }
+                        )
+                    }
+                    .graphicsLayer { rotationZ = vinylRotation }
+                    .clip(CircleShape)
             ) {
+                // Full circular vinyl record image filling exact discDiameter x discDiameter
+                Image(
+                    painter = painterResource(id = R.drawable.vinyl_disc),
+                    contentDescription = if (isPlaying) "Pause vinyl" else "Play vinyl",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                // Circular center album-art cover (top half rises clearly inside semicircle)
                 Box(
                     modifier = Modifier
-                        .size(discDiameter)
-                        .offset(y = discRadius)
-                        .pointerInput(Unit) {
-                            detectTapGestures {
-                                shimmerTrigger++
-                                onTogglePlay()
-                            }
-                        }
-                        .pointerInput(Unit) {
-                            detectDragGestures(
-                                onDragStart = { start ->
-                                    isScrubbing = true
-                                    scrubDeltaSec = 0f
-                                    val c = Offset(size.width / 2f, size.height / 2f)
-                                    lastAngle = Math.toDegrees(
-                                        atan2((start.y - c.y).toDouble(), (start.x - c.x).toDouble())
-                                    ).toFloat()
-                                },
-                                onDragEnd = { isScrubbing = false },
-                                onDragCancel = { isScrubbing = false },
-                                onDrag = { change, _ ->
-                                    change.consume()
-                                    val c = Offset(size.width / 2f, size.height / 2f)
-                                    val next = Math.toDegrees(
-                                        atan2((change.position.y - c.y).toDouble(), (change.position.x - c.x).toDouble())
-                                    ).toFloat()
-                                    var delta = (next - lastAngle) % 360f
-                                    if (delta > 180f) delta -= 360f
-                                    if (delta <= -180f) delta += 360f
-                                    lastAngle = next
-                                    val seekDelta = (delta / 360f) * 10f // 360° = 10s
-                                    scrubDeltaSec += seekDelta
-                                    onRotateVinyl(delta)
-                                    onSeekDelta(seekDelta)
-                                }
-                            )
-                        }
-                        .graphicsLayer { rotationZ = vinylRotation }
+                        .align(Alignment.Center)
+                        .size(discDiameter * 0.36f)
                         .clip(CircleShape)
+                        .background(Color(0xFF1F2937))
+                        .border(2.5.dp, Color(0xFF111827), CircleShape),
+                    contentAlignment = Alignment.Center
                 ) {
-                    // Base vinyl record image
-                    Image(
-                        painter = painterResource(id = R.drawable.vinyl_disc),
-                        contentDescription = if (isPlaying) "Pause vinyl" else "Play vinyl",
-                        modifier = Modifier.fillMaxSize()
+                    MusicNoteIcon(
+                        color = Color.White.copy(alpha = 0.92f),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = discDiameter * 0.052f)
+                            .size(discDiameter * 0.095f)
                     )
-
-                    // Center album-art circle / music-note placeholder (note sits cleanly in the visible top half)
+                    // Center spindle hole at exact equator
                     Box(
                         modifier = Modifier
-                            .align(Alignment.Center)
-                            .size(discDiameter * 0.30f)
+                            .size(discDiameter * 0.036f)
                             .clip(CircleShape)
-                            .background(Color(0xFF1F2937))
-                            .border(2.dp, Color(0xFF111827), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        MusicNoteIcon(
-                            color = Color.White.copy(alpha = 0.90f),
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = discDiameter * 0.04f)
-                                .size(discDiameter * 0.09f)
-                        )
-                        // Center spindle hole
-                        Box(
-                            modifier = Modifier
-                                .size(discDiameter * 0.036f)
-                                .clip(CircleShape)
-                                .background(Color.White)
-                                .border(1.dp, Color(0xFF111827), CircleShape)
-                        )
-                    }
+                            .background(Color.White)
+                            .border(1.dp, Color(0xFF111827), CircleShape)
+                    )
+                }
 
-                    // Linear gradient shimmer feedback triggered on play/pause tap
-                    if (shimmerOffset.value in -0.95f..1.95f) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val startX = size.width * shimmerOffset.value
-                            val bandW = size.width * 0.42f
-                            drawRect(
-                                brush = Brush.linearGradient(
-                                    colors = listOf(
-                                        Color.Transparent,
-                                        Color.White.copy(alpha = 0.30f),
-                                        Color.Transparent
-                                    ),
-                                    start = Offset(startX, 0f),
-                                    end = Offset(startX + bandW, size.height)
-                                )
+                // Linear gradient shimmer feedback triggered on play/pause tap
+                if (shimmerOffset.value in -0.95f..1.95f) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val startX = size.width * shimmerOffset.value
+                        val bandW = size.width * 0.42f
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color.White.copy(alpha = 0.30f),
+                                    Color.Transparent
+                                ),
+                                start = Offset(startX, 0f),
+                                end = Offset(startX + bandW, size.height)
                             )
-                        }
+                        )
                     }
                 }
-            }
-
-            // Crisp hairline playback progress bar along bottom edge of half-disc
-            Box(
-                modifier = Modifier
-                    .width(discDiameter)
-                    .height(2.dp)
-                    .background(Color(0xFFE5E5E5))
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(progressRatio)
-                        .height(2.dp)
-                        .background(Color(0xFF171717))
-                )
             }
         }
     }
@@ -1949,18 +2187,27 @@ private fun ScreenTimeContent(
     selectedPackages: Set<String>,
     appStars: Map<String, Int>,
     hasUsageAccess: Boolean,
+    usageRefreshTick: Int,
     onChooseApps: () -> Unit,
     onGrantUsageAccess: () -> Unit
 ) {
     val context = LocalContext.current
-    val usageMap = remember(selectedPackages, hasUsageAccess) {
+    var showLast24h by remember { mutableStateOf(false) }
+
+    val appLabels = remember(usageRefreshTick) {
+        UsageStatsHelper.getInstalledApps(context).associate { it.packageName to it.label }
+    }
+    val usageMap = remember(selectedPackages, hasUsageAccess, usageRefreshTick, showLast24h) {
         if (hasUsageAccess && selectedPackages.isNotEmpty()) {
-            UsageStatsHelper.getTodayAppUsageMinutes(context, selectedPackages)
+            if (showLast24h) UsageStatsHelper.getLast24HoursAppUsageMinutes(context, selectedPackages)
+            else UsageStatsHelper.getTodayAppUsageMinutes(context, selectedPackages)
         } else {
             emptyMap()
         }
     }
-    val totalMinutes = usageMap.values.sum()
+    val ringSlices = remember(selectedPackages, usageMap, appLabels) {
+        buildRingSlices(selectedPackages, usageMap, appLabels)
+    }
 
     Column(
         modifier = Modifier
@@ -1968,7 +2215,7 @@ private fun ScreenTimeContent(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
-            .padding(top = 18.dp, bottom = 96.dp),
+            .padding(top = 24.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Row(
@@ -1996,7 +2243,7 @@ private fun ScreenTimeContent(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text("Usage Access needed", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF171717))
-                Text("Enable Usage Access in Android Settings to measure today's screen time.", fontSize = 12.sp, color = Color(0xFF737373))
+                Text("Enable Usage Access in Android Settings to measure screen time.", fontSize = 12.sp, color = Color(0xFF737373))
                 Button(
                     onClick = onGrantUsageAccess,
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF171717))
@@ -2005,6 +2252,51 @@ private fun ScreenTimeContent(
                 }
             }
         } else {
+            // Today vs Last 24h fallback toggle (handy right after midnight)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val todayActive = !showLast24h
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(if (todayActive) Color(0xFF171717) else Color(0xFFF3F4F6))
+                        .clickable { showLast24h = false }
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                ) {
+                    Text("Today", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = if (todayActive) Color.White else Color(0xFF525252))
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(if (!todayActive) Color(0xFF171717) else Color(0xFFF3F4F6))
+                        .clickable { showLast24h = true }
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                ) {
+                    Text("Last 24h", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = if (!todayActive) Color.White else Color(0xFF525252))
+                }
+            }
+
+            // Ring Breakdown donut chart matching Home Row 2
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Color(0xF5FFFFFF))
+                    .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(24.dp))
+                    .padding(vertical = 20.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                RingBreakdownChart(
+                    slices = ringSlices,
+                    selectedCount = selectedPackages.size,
+                    strokeWidth = 20.dp,
+                    modifier = Modifier.size(212.dp)
+                )
+            }
+
+            // Vertical app usage list
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2012,27 +2304,52 @@ private fun ScreenTimeContent(
                     .background(Color(0xF5FFFFFF))
                     .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(20.dp))
                     .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("Today total", fontSize = 12.sp, color = Color(0xFF737373))
-                Text(formatMinutes(totalMinutes), fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Color(0xFF171717))
-                selectedPackages.sorted().forEach { pkg ->
-                    val mins = usageMap[pkg] ?: 0
-                    val stars = appStars[pkg] ?: 0
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            pkg.substringAfterLast('.') + if (stars > 0) " " + "★".repeat(stars) else "",
-                            fontSize = 13.sp,
-                            color = Color(0xFF171717),
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(formatMinutes(mins), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF525252))
+                val sortedPkgs = selectedPackages.sortedByDescending { usageMap[it] ?: 0 }
+                if (sortedPkgs.isEmpty()) {
+                    Text("No apps selected yet.", fontSize = 13.sp, color = Color(0xFF737373))
+                } else {
+                    sortedPkgs.forEachIndexed { idx, pkg ->
+                        val mins = usageMap[pkg] ?: 0
+                        val stars = appStars[pkg] ?: 0
+                        val label = appLabels[pkg]?.takeIf { it.isNotBlank() } ?: pkg.substringAfterLast('.')
+                        val dotColor = ringSlices.firstOrNull { it.packageName == pkg }?.color ?: Color(0xFFD4D4D8)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(dotColor)
+                                )
+                                Text(
+                                    label + if (stars > 0) " " + "★".repeat(stars) else "",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Color(0xFF171717),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                formatMinutes(mins),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF525252)
+                            )
+                        }
+                        if (idx < sortedPkgs.lastIndex) {
+                            HorizontalDivider(color = Color(0xFFF3F4F6))
+                        }
                     }
                 }
             }
