@@ -1,66 +1,192 @@
 package com.qan.app
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
+import android.media.MediaPlayer
+import android.media.RingtoneManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.zIndex
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import com.qan.app.system.LocalAudioTrack
+import com.qan.app.system.MediaAudioScanner
 import com.qan.app.system.UsageStatsHelper
 import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 /**
  * Pure native Android entry point for Qan (com.qan.app).
- * Strict white-mode UI with Dot-Matrix Touch Grid + expanding ripple wave,
- * SwiftPieces 7-row Activity Heatmap with empty state, searchable App Selector with 1-3 stars,
- * Row 2 Screen Time + Finance cards, and Row 3 Half-Circle Vinyl Player (360° = 10s scrubbing).
+ * Strict white-mode UI with edge-to-edge Dot-Matrix Touch Grid + expanding ripple wave,
+ * SwiftPieces 7-row Activity Heatmap gated by real Usage Access & starred apps,
+ * unclipped Row 3 Half-Circle Vinyl Disc Player (top half visible, 360° = 10s scrubbing),
+ * searchable All-Apps Selector with 1-3 stars, and floating Fan Stack overlay (Music & Settings).
  */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+        )
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(colorScheme = lightColorScheme(background = Color.White, surface = Color.White)) {
+            MaterialTheme(
+                colorScheme = lightColorScheme(
+                    background = Color.White,
+                    surface = Color.White,
+                    onBackground = Color(0xFF171717),
+                    onSurface = Color(0xFF171717)
+                )
+            ) {
                 QanAppRoot()
             }
         }
     }
 }
 
-fun heatmapColor(minutes: Int): Color = when {
+private data class AccentOption(val id: String, val name: String, val color: Color)
+
+private val ACCENT_OPTIONS = listOf(
+    AccentOption("red", "Crimson", Color(0xFFEF4444)),
+    AccentOption("sky", "Sky", Color(0xFF0EA5E9)),
+    AccentOption("violet", "Iris", Color(0xFF7C3AED)),
+    AccentOption("emerald", "Mint", Color(0xFF10B981)),
+    AccentOption("amber", "Amber", Color(0xFFF59E0B)),
+    AccentOption("slate", "Graphite", Color(0xFF334155))
+)
+
+private data class DotRipple(val center: Offset, val startedAtMs: Long, val maxRadius: Float)
+
+private data class HeatmapStreaks(
+    val currentStreak: Int,
+    val longestStreak: Int,
+    val activeDays: Int
+)
+
+private fun heatmapColor(minutes: Int): Color = when {
     minutes <= 0 -> Color(0xFF38BDF8) // Not opened (0 min): Sky Blue
     minutes <= 60 -> Color(0xFFF1F5F9) // Normal usage (up to ~1h): neutral pale
     minutes <= 120 -> Color(0xFFFCA5A5) // Over 1h
@@ -70,29 +196,277 @@ fun heatmapColor(minutes: Int): Color = when {
     else -> Color(0xFF7F1D1D) // Darkest red swatch
 }
 
-private data class DotRipple(val center: Offset, val startedAtMs: Long, val maxRadius: Float)
+private fun computeHeatmapStreaks(days: List<Int>): HeatmapStreaks {
+    var activeDays = 0
+    var longest = 0
+    var running = 0
+    for (mins in days) {
+        if (mins > 0) activeDays++
+        if (mins <= 60) {
+            running++
+            if (running > longest) longest = running
+        } else {
+            running = 0
+        }
+    }
+    var current = 0
+    for (i in days.lastIndex downTo 0) {
+        if (days[i] <= 60) current++ else break
+    }
+    return HeatmapStreaks(currentStreak = current, longestStreak = longest, activeDays = activeDays)
+}
 
+private fun formatHeatmapDayLabel(daysFromEnd: Int): String {
+    if (daysFromEnd == 0) return "Today"
+    val cal = Calendar.getInstance()
+    cal.add(Calendar.DAY_OF_YEAR, -daysFromEnd)
+    return SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(cal.time)
+}
+
+private fun formatDurationSec(seconds: Int): String {
+    val safe = seconds.coerceAtLeast(0)
+    return "${safe / 60}:${(safe % 60).toString().padStart(2, '0')}"
+}
+
+private fun formatMinutes(minutes: Int): String {
+    if (minutes <= 0) return "0m"
+    val h = minutes / 60
+    val m = minutes % 60
+    return if (h == 0) "${m}m" else if (m == 0) "${h}h" else "${h}h ${m}m"
+}
+
+private fun loadAppStarsMap(raw: String?): Map<String, Int> {
+    if (raw.isNullOrBlank()) return emptyMap()
+    return raw.split(";")
+        .mapNotNull { entry ->
+            val parts = entry.split("=")
+            if (parts.size != 2) return@mapNotNull null
+            val stars = parts[1].toIntOrNull()?.coerceIn(1, 3) ?: return@mapNotNull null
+            parts[0] to stars
+        }
+        .toMap()
+}
+
+private fun saveAppStarsMap(stars: Map<String, Int>): String =
+    stars.entries.joinToString(";") { "${it.key}=${it.value}" }
+
+@Suppress("DEPRECATION")
 @Composable
 private fun QanAppRoot() {
-    var accentColor by remember { mutableStateOf(Color(0xFFEF4444)) }
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val prefs = remember { context.getSharedPreferences("qan_prefs", Context.MODE_PRIVATE) }
+
+    var accentColor by remember {
+        mutableStateOf(Color(prefs.getInt("accent_color", Color(0xFFEF4444).toArgb())))
+    }
     var activeTab by remember { mutableStateOf("home") }
     var fanExpanded by remember { mutableStateOf(false) }
-    var isPlaying by remember { mutableStateOf(false) }
-    var vinylRotation by remember { mutableFloatStateOf(0f) }
     var showAppPicker by remember { mutableStateOf(false) }
-    var selectedPackages by remember { mutableStateOf(emptySet<String>()) }
-    var appStars by remember { mutableStateOf(emptyMap<String, Int>()) }
-    var pointerPos by remember { mutableStateOf<Offset?>(null) }
-    var ripples by remember { mutableStateOf(emptyList<DotRipple>()) }
-    val haptic = LocalHapticFeedback.current
 
-    LaunchedEffect(isPlaying) {
-        while (isPlaying) {
-            delay(16L)
-            vinylRotation = (vinylRotation + 0.576f) % 36000f // 36°/sec = 1 rotation per 10s
+    var selectedPackages by remember {
+        mutableStateOf(prefs.getStringSet("selected_packages", emptySet()).orEmpty().toSet())
+    }
+    var appStars by remember {
+        mutableStateOf(loadAppStarsMap(prefs.getString("app_stars", "")))
+    }
+    var smsTrackingEnabled by remember {
+        mutableStateOf(prefs.getBoolean("sms_tracking_enabled", false))
+    }
+    var ringtones by remember {
+        val saved = prefs.getStringSet("saved_ringtones", null)
+        mutableStateOf(saved?.toList()?.sorted() ?: listOf("Qan Morning"))
+    }
+    var hasUsageAccess by remember { mutableStateOf(UsageStatsHelper.hasUsageAccess(context)) }
+
+    // Refresh Usage Access and finance totals whenever returning from system Settings
+    var monthReceived by remember { mutableFloatStateOf(prefs.getFloat("month_received", 0f)) }
+    var monthSpent by remember { mutableFloatStateOf(prefs.getFloat("month_spent", 0f)) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasUsageAccess = UsageStatsHelper.hasUsageAccess(context)
+                monthReceived = prefs.getFloat("month_received", 0f)
+                monthSpent = prefs.getFloat("month_spent", 0f)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Real audio tracks via MediaAudioScanner (loaded only when permission granted)
+    var audioTracks by remember { mutableStateOf(emptyList<LocalAudioTrack>()) }
+    var currentTrackIndex by remember { mutableIntStateOf(0) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var currentPositionMs by remember { mutableIntStateOf(0) }
+    var durationMs by remember { mutableIntStateOf(0) }
+    var vinylRotation by remember { mutableFloatStateOf(0f) }
+
+    val audioPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_AUDIO
+    } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+    var hasAudioPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, audioPermission) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    val mediaPlayer = remember { MediaPlayer() }
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { mediaPlayer.stop() }
+            mediaPlayer.release()
         }
     }
 
+    fun scanDeviceMusic() {
+        if (ContextCompat.checkSelfPermission(context, audioPermission) == PackageManager.PERMISSION_GRANTED) {
+            hasAudioPermission = true
+            audioTracks = runCatching { MediaAudioScanner.scanTracks(context) }.getOrDefault(emptyList())
+            if (currentTrackIndex >= audioTracks.size) currentTrackIndex = 0
+        }
+    }
+
+    LaunchedEffect(hasAudioPermission) {
+        if (hasAudioPermission) scanDeviceMusic()
+    }
+
+    val currentTrack = audioTracks.getOrNull(currentTrackIndex)
+    var loadedTrackId by remember { mutableStateOf<Long?>(null) }
+
+    fun loadAndOptionallyPlay(track: LocalAudioTrack?, autoPlay: Boolean) {
+        if (track == null) {
+            runCatching { mediaPlayer.reset() }
+            loadedTrackId = null
+            durationMs = 0
+            currentPositionMs = 0
+            isPlaying = false
+            return
+        }
+        if (loadedTrackId == track.id && durationMs > 0) {
+            runCatching {
+                if (autoPlay && !mediaPlayer.isPlaying) {
+                    mediaPlayer.start()
+                    isPlaying = true
+                } else if (!autoPlay && mediaPlayer.isPlaying) {
+                    mediaPlayer.pause()
+                    isPlaying = false
+                }
+            }
+            return
+        }
+        runCatching {
+            mediaPlayer.reset()
+            mediaPlayer.setDataSource(context, track.contentUri)
+            mediaPlayer.prepare()
+            loadedTrackId = track.id
+            durationMs = mediaPlayer.duration.coerceAtLeast(track.durationMs.toInt())
+            currentPositionMs = 0
+            mediaPlayer.setOnCompletionListener {
+                if (audioTracks.isNotEmpty()) {
+                    currentTrackIndex = (currentTrackIndex + 1) % audioTracks.size
+                    loadAndOptionallyPlay(audioTracks[currentTrackIndex], autoPlay = true)
+                } else {
+                    isPlaying = false
+                }
+            }
+            if (autoPlay) {
+                mediaPlayer.start()
+                isPlaying = true
+            } else {
+                isPlaying = false
+            }
+        }.onFailure {
+            loadedTrackId = null
+            isPlaying = false
+        }
+    }
+
+    LaunchedEffect(currentTrack?.id) {
+        if (currentTrack?.id != loadedTrackId) {
+            loadAndOptionallyPlay(currentTrack, autoPlay = isPlaying)
+        }
+    }
+
+    fun togglePlayback() {
+        if (currentTrack == null) {
+            isPlaying = !isPlaying
+            return
+        }
+        runCatching {
+            if (isPlaying) {
+                mediaPlayer.pause()
+                isPlaying = false
+            } else {
+                if (mediaPlayer.duration <= 0) {
+                    loadAndOptionallyPlay(currentTrack, autoPlay = true)
+                } else {
+                    mediaPlayer.start()
+                    isPlaying = true
+                }
+            }
+        }.onFailure { isPlaying = false }
+    }
+
+    fun seekBySeconds(deltaSeconds: Float) {
+        if (durationMs <= 0) return
+        val target = (currentPositionMs + (deltaSeconds * 1000f).roundToInt()).coerceIn(0, durationMs)
+        currentPositionMs = target
+        runCatching { mediaPlayer.seekTo(target) }
+    }
+
+    fun seekToMs(targetMs: Int) {
+        if (durationMs <= 0) return
+        val safe = targetMs.coerceIn(0, durationMs)
+        currentPositionMs = safe
+        runCatching { mediaPlayer.seekTo(safe) }
+    }
+
+    fun stepTrack(offset: Int) {
+        if (audioTracks.isEmpty()) return
+        val nextIdx = (currentTrackIndex + offset + audioTracks.size) % audioTracks.size
+        currentTrackIndex = nextIdx
+        loadAndOptionallyPlay(audioTracks[nextIdx], autoPlay = isPlaying)
+    }
+
+    // Playback rotation + progress polling (36°/sec = 1 full rotation per 10s)
+    LaunchedEffect(isPlaying, currentTrack?.id) {
+        while (isPlaying) {
+            delay(16L)
+            vinylRotation = (vinylRotation + 0.576f) % 36000f
+            if (currentTrack != null) {
+                runCatching {
+                    if (mediaPlayer.isPlaying) {
+                        currentPositionMs = mediaPlayer.currentPosition
+                    }
+                }
+            }
+        }
+    }
+
+    // Touch Grid dot-matrix background pointer & ripple state
+    var pointerPos by remember { mutableStateOf<Offset?>(null) }
+    var ripples by remember { mutableStateOf(emptyList<DotRipple>()) }
+
+    val audioPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasAudioPermission = granted
+        if (granted) scanDeviceMusic()
+    }
+
+    val smsPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        val granted = result[Manifest.permission.RECEIVE_SMS] == true ||
+            result[Manifest.permission.READ_SMS] == true
+        smsTrackingEnabled = granted
+        prefs.edit().putBoolean("sms_tracking_enabled", granted).apply()
+    }
+
+    // Root full-screen Box: edge-to-edge Dot-Matrix behind system bars
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -100,7 +474,7 @@ private fun QanAppRoot() {
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
-                        val event = awaitPointerEvent()
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
                         val change = event.changes.firstOrNull()
                         if (change != null) {
                             if (change.pressed) {
@@ -116,76 +490,375 @@ private fun QanAppRoot() {
                 }
             }
     ) {
-        // SwiftPieces Dot-Matrix Touch Grid Background with continuous expanding ripple wave
+        // Full-screen edge-to-edge SwiftPieces Dot-Matrix Touch Grid Background
         DotMatrixTouchGrid(accent = accentColor, pointerPos = pointerPos, ripples = ripples)
 
-        Column(
+        // Foreground active screen with dynamic system-bar & cutout padding
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 20.dp, vertical = 24.dp),
-            verticalArrangement = Arrangement.SpaceBetween
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .displayCutoutPadding(),
+            contentAlignment = Alignment.TopCenter
         ) {
-            // Row 1 — SwiftPieces Activity Heatmap (empty state when no apps selected)
-            if (selectedPackages.isEmpty()) {
+            val boundedWidth = minOf(maxWidth, 560.dp)
+            val availableHeight = maxHeight
+
+            when (activeTab) {
+                "home" -> HomeContent(
+                    boundedWidth = boundedWidth,
+                    availableHeight = availableHeight,
+                    selectedPackages = selectedPackages,
+                    appStars = appStars,
+                    hasUsageAccess = hasUsageAccess,
+                    monthReceived = monthReceived,
+                    monthSpent = monthSpent,
+                    currentTrack = currentTrack,
+                    isPlaying = isPlaying,
+                    currentPositionMs = currentPositionMs,
+                    durationMs = durationMs,
+                    vinylRotation = vinylRotation,
+                    onRotateVinyl = { delta -> vinylRotation += delta },
+                    onTogglePlay = { togglePlayback() },
+                    onPrevTrack = { stepTrack(-1) },
+                    onNextTrack = { stepTrack(1) },
+                    onSeekDelta = { delta -> seekBySeconds(delta) },
+                    onChooseApps = { showAppPicker = true },
+                    onGrantUsageAccess = { UsageStatsHelper.openUsageAccessSettings(context) },
+                    onOpenFinance = { activeTab = "finance" }
+                )
+
+                "screentime" -> ScreenTimeContent(
+                    boundedWidth = boundedWidth,
+                    selectedPackages = selectedPackages,
+                    appStars = appStars,
+                    hasUsageAccess = hasUsageAccess,
+                    onChooseApps = { showAppPicker = true },
+                    onGrantUsageAccess = { UsageStatsHelper.openUsageAccessSettings(context) }
+                )
+
+                "calendar" -> CalendarContent(
+                    boundedWidth = boundedWidth,
+                    ringtones = ringtones
+                )
+
+                "finance" -> FinanceContent(
+                    boundedWidth = boundedWidth,
+                    monthReceived = monthReceived,
+                    monthSpent = monthSpent,
+                    smsTrackingEnabled = smsTrackingEnabled,
+                    onUpdateTotals = { recv, spent ->
+                        monthReceived = recv
+                        monthSpent = spent
+                        prefs.edit()
+                            .putFloat("month_received", recv)
+                            .putFloat("month_spent", spent)
+                            .apply()
+                    },
+                    onBack = { activeTab = "home" }
+                )
+
+                "music" -> MusicPlayerContent(
+                    boundedWidth = boundedWidth,
+                    accentColor = accentColor,
+                    hasAudioPermission = hasAudioPermission,
+                    tracks = audioTracks,
+                    currentTrackIndex = currentTrackIndex,
+                    isPlaying = isPlaying,
+                    currentPositionMs = currentPositionMs,
+                    durationMs = durationMs,
+                    onRequestPermissionAndScan = {
+                        if (hasAudioPermission) scanDeviceMusic()
+                        else audioPermLauncher.launch(audioPermission)
+                    },
+                    onSelectTrack = { idx ->
+                        currentTrackIndex = idx
+                        loadAndOptionallyPlay(audioTracks.getOrNull(idx), autoPlay = true)
+                    },
+                    onTogglePlay = { togglePlayback() },
+                    onPrev = { stepTrack(-1) },
+                    onNext = { stepTrack(1) },
+                    onSeekToMs = { seekToMs(it) },
+                    onSaveAsRingtone = { title ->
+                        val updated = (ringtones + title).distinct()
+                        ringtones = updated
+                        prefs.edit().putStringSet("saved_ringtones", updated.toSet()).apply()
+                    }
+                )
+
+                "settings" -> SettingsContent(
+                    boundedWidth = boundedWidth,
+                    accentColor = accentColor,
+                    selectedAppCount = selectedPackages.size,
+                    hasUsageAccess = hasUsageAccess,
+                    smsTrackingEnabled = smsTrackingEnabled,
+                    ringtones = ringtones,
+                    onChangeAccent = { color ->
+                        accentColor = color
+                        prefs.edit().putInt("accent_color", color.toArgb()).apply()
+                    },
+                    onChooseApps = { showAppPicker = true },
+                    onOpenUsageAccess = { UsageStatsHelper.openUsageAccessSettings(context) },
+                    onToggleSms = { enable ->
+                        if (enable) {
+                            smsPermLauncher.launch(
+                                arrayOf(Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS)
+                            )
+                        } else {
+                            smsTrackingEnabled = false
+                            prefs.edit().putBoolean("sms_tracking_enabled", false).apply()
+                        }
+                    },
+                    onAddRingtone = { name ->
+                        val updated = (ringtones + name).distinct()
+                        ringtones = updated
+                        prefs.edit().putStringSet("saved_ringtones", updated.toSet()).apply()
+                    },
+                    onRenameRingtone = { oldName, newName ->
+                        val updated = ringtones.map { if (it == oldName) newName else it }.distinct()
+                        ringtones = updated
+                        prefs.edit().putStringSet("saved_ringtones", updated.toSet()).apply()
+                    },
+                    onDeleteRingtone = { name ->
+                        val updated = ringtones.filterNot { it == name }
+                        ringtones = updated
+                        prefs.edit().putStringSet("saved_ringtones", updated.toSet()).apply()
+                    },
+                    onPreviewRingtone = {
+                        runCatching {
+                            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                            RingtoneManager.getRingtone(context, uri)?.play()
+                        }
+                    }
+                )
+            }
+        }
+
+        // Full-screen root overlay for Floating Bottom Nav + Fan Stack Menu (NEVER clipped)
+        FanStackOverlay(
+            activeTab = activeTab,
+            accentColor = accentColor,
+            expanded = fanExpanded,
+            onToggleExpanded = { fanExpanded = !fanExpanded },
+            onDismiss = { fanExpanded = false },
+            onNavigate = { route ->
+                fanExpanded = false
+                activeTab = route
+            }
+        )
+
+        // Searchable All-Apps Selector Modal with 1-3 Stars
+        if (showAppPicker) {
+            AppSelectorDialog(
+                selectedPackages = selectedPackages,
+                appStars = appStars,
+                onUpdate = { nextSelected, nextStars ->
+                    selectedPackages = nextSelected
+                    appStars = nextStars
+                    prefs.edit()
+                        .putStringSet("selected_packages", nextSelected)
+                        .putString("app_stars", saveAppStarsMap(nextStars))
+                        .apply()
+                },
+                onDismiss = { showAppPicker = false }
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomeContent(
+    boundedWidth: Dp,
+    availableHeight: Dp,
+    selectedPackages: Set<String>,
+    appStars: Map<String, Int>,
+    hasUsageAccess: Boolean,
+    monthReceived: Float,
+    monthSpent: Float,
+    currentTrack: LocalAudioTrack?,
+    isPlaying: Boolean,
+    currentPositionMs: Int,
+    durationMs: Int,
+    vinylRotation: Float,
+    onRotateVinyl: (Float) -> Unit,
+    onTogglePlay: () -> Unit,
+    onPrevTrack: () -> Unit,
+    onNextTrack: () -> Unit,
+    onSeekDelta: (Float) -> Unit,
+    onChooseApps: () -> Unit,
+    onGrantUsageAccess: () -> Unit,
+    onOpenFinance: () -> Unit
+) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+
+    // Only query real UsageStatsManager data when apps are selected AND Usage Access is granted
+    val targetPackages = remember(selectedPackages, appStars) {
+        val starred = appStars.filter { it.value > 0 && it.key in selectedPackages }.keys
+        if (starred.isNotEmpty()) starred else selectedPackages
+    }
+    val dailyMinutes = remember(targetPackages, hasUsageAccess) {
+        if (targetPackages.isNotEmpty() && hasUsageAccess) {
+            UsageStatsHelper.getStarredAppsHeatmapMinutes(context, targetPackages, 140)
+        } else {
+            emptyList()
+        }
+    }
+
+    // Proportional vinyl sizing from bounded width & available height (works on phone portrait & tablet landscape)
+    val contentHorizontalPadding = 20.dp
+    val usableWidth = (boundedWidth - contentHorizontalPadding * 2).coerceAtLeast(240.dp)
+    val maxDiscByWidth = (usableWidth - 116.dp).coerceIn(200.dp, 316.dp)
+    val maxDiscByHeight = ((availableHeight - 88.dp) * 0.48f).coerceIn(196.dp, 316.dp)
+    val discDiameter = minOf(maxDiscByWidth, maxDiscByHeight)
+    val discRadius = discDiameter / 2f
+    val row3MinHeight = maxOf(164.dp, discRadius + 24.dp)
+
+    Column(
+        modifier = Modifier
+            .widthIn(max = 560.dp)
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .heightIn(min = availableHeight)
+            .padding(horizontal = contentHorizontalPadding)
+            .padding(top = 14.dp, bottom = 92.dp),
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        // Row 1 — Activity Heatmap (strict empty state, zero fake data)
+        when {
+            selectedPackages.isEmpty() -> {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(24.dp))
-                        .background(Color(0xEBFFFFFF))
+                        .background(Color(0xF2FFFFFF))
+                        .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(24.dp))
                         .padding(vertical = 28.dp, horizontal = 20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Apps not selected", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = Color(0xFF171717))
+                    Text(
+                        "Apps not selected",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                        color = Color(0xFF171717)
+                    )
                     Button(
-                        onClick = { showAppPicker = true },
+                        onClick = onChooseApps,
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF171717))
                     ) {
-                        Text("Choose apps", fontSize = 12.sp)
+                        Text("Choose apps", fontSize = 12.sp, color = Color.White)
                     }
                 }
-            } else {
-                val dailyMinutes = remember(selectedPackages, appStars) { List(140) { idx -> if (idx % 5 == 0) 0 else (idx * 29) % 420 } }
+            }
+
+            !hasUsageAccess -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(Color(0xF2FFFFFF))
+                        .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(24.dp))
+                        .padding(vertical = 24.dp, horizontal = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        "${selectedPackages.size} apps selected",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                        color = Color(0xFF171717)
+                    )
+                    Text(
+                        "Grant Usage Access to display daily activity.",
+                        fontSize = 12.sp,
+                        color = Color(0xFF737373)
+                    )
+                    Button(
+                        onClick = onGrantUsageAccess,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF171717))
+                    ) {
+                        Text("Grant Usage Access", fontSize = 12.sp, color = Color.White)
+                    }
+                }
+            }
+
+            else -> {
+                val streaks = remember(dailyMinutes) { computeHeatmapStreaks(dailyMinutes) }
                 var activeTile by remember { mutableIntStateOf(-1) }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(24.dp))
-                        .background(Color(0xF0FFFFFF))
+                        .background(Color(0xF2FFFFFF))
+                        .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(24.dp))
                         .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Bottom
+                    ) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Box(modifier = Modifier.clip(RoundedCornerShape(99.dp)).background(Color(0xFFF3F4F6)).padding(horizontal = 8.dp, vertical = 3.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(Color(0xFFF3F4F6))
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
                                 Text("• Current streak", fontSize = 11.sp, color = Color(0xFF525252))
                             }
-                            Text("12 days", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color(0xFF171717))
+                            Text(
+                                "${streaks.currentStreak} days",
+                                fontSize = 28.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF171717)
+                            )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                             Column(horizontalAlignment = Alignment.End) {
                                 Text("Longest", fontSize = 11.sp, color = Color(0xFF737373))
-                                Text("18d", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color(0xFF171717))
+                                Text(
+                                    "${streaks.longestStreak}d",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF171717)
+                                )
                             }
                             Column(horizontalAlignment = Alignment.End) {
                                 Text("Active", fontSize = 11.sp, color = Color(0xFF737373))
-                                Text("96d", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color(0xFF171717))
+                                Text(
+                                    "${streaks.activeDays}d",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF171717)
+                                )
                             }
                         }
                     }
 
-                    if (activeTile >= 0) {
-                        val mins = dailyMinutes.getOrElse(activeTile) { 0 }
+                    // Active tile pill callout cleanly separated below header stats
+                    if (activeTile in dailyMinutes.indices) {
+                        val mins = dailyMinutes[activeTile]
                         val dur = if (mins <= 0) "No activity" else if (mins < 60) "$mins min" else "${mins / 60}h ${mins % 60}m"
-                        val dayText = if (activeTile == dailyMinutes.lastIndex) "Today" else "Day ${activeTile + 1}"
+                        val dayText = formatHeatmapDayLabel(dailyMinutes.lastIndex - activeTile)
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                             Box(
                                 modifier = Modifier
+                                    .shadow(4.dp, RoundedCornerShape(99.dp))
                                     .clip(RoundedCornerShape(99.dp))
                                     .background(Color.White)
+                                    .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(99.dp))
                                     .padding(horizontal = 12.dp, vertical = 4.dp)
                             ) {
-                                Text("$dayText · $dur", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = Color(0xFF171717))
+                                Text(
+                                    "$dayText · $dur",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Color(0xFF171717)
+                                )
                             }
                         }
                     }
@@ -202,12 +875,20 @@ private fun QanAppRoot() {
                                 Column(verticalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.weight(1f)) {
                                     for (r in 0 until 7) {
                                         val idx = c * 7 + r
+                                        val isSelectedTile = activeTile == idx
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .aspectRatio(1f)
                                                 .clip(RoundedCornerShape(3.dp))
                                                 .background(heatmapColor(dailyMinutes.getOrElse(idx) { 0 }))
+                                                .then(
+                                                    if (isSelectedTile) {
+                                                        Modifier.border(1.5.dp, Color(0xFF171717), RoundedCornerShape(3.dp))
+                                                    } else {
+                                                        Modifier
+                                                    }
+                                                )
                                                 .clickable {
                                                     activeTile = idx
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -219,140 +900,540 @@ private fun QanAppRoot() {
                         }
                     }
 
-                    // Legend: Less -> 5 swatches -> More
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                    // Bottom-right legend: Less -> 5 swatches -> More
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text("Less", fontSize = 10.sp, color = Color(0xFFA3A3A3))
                         Spacer(Modifier.width(5.dp))
                         listOf(0xFF38BDF8, 0xFFF1F5F9, 0xFFFCA5A5, 0xFFEF4444, 0xFF7F1D1D).forEach { hex ->
-                            Box(modifier = Modifier.size(9.dp).clip(RoundedCornerShape(2.dp)).background(Color(hex)))
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(Color(hex))
+                            )
                             Spacer(Modifier.width(3.dp))
                         }
                         Text("More", fontSize = 10.sp, color = Color(0xFFA3A3A3))
                     }
                 }
             }
+        }
 
-            // Row 2 — Ring Breakdown (Left) + Money Received/Spent Cards (Right)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.CenterVertically
+        // Row 2 — Screen Time "Choose apps" box (Left) + Money Received/Spent Cards (Right)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .aspectRatio(1f)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xFFF9FAFB))
+                    .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(20.dp))
+                    .clickable { onChooseApps() },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    if (selectedPackages.isEmpty()) "Choose apps" else "${selectedPackages.size} apps",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF171717)
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                FinanceTile(
+                    label = "Money Received",
+                    value = "₹${monthReceived.roundToInt()}",
+                    onClick = onOpenFinance
+                )
+                FinanceTile(
+                    label = "Money Spent",
+                    value = "₹${monthSpent.roundToInt()}",
+                    onClick = onOpenFinance
+                )
+            }
+        }
+
+        // Row 3 — Unclipped Top Half-Circle Interactive Vinyl Disc Player
+        HalfCircleVinylRow(
+            discDiameter = discDiameter,
+            minHeight = row3MinHeight,
+            isPlaying = isPlaying,
+            progressRatio = if (durationMs > 0) (currentPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
+            vinylRotation = vinylRotation,
+            onRotateVinyl = onRotateVinyl,
+            onTogglePlay = onTogglePlay,
+            onPrev = onPrevTrack,
+            onNext = onNextTrack,
+            onSeekDelta = onSeekDelta
+        )
+    }
+}
+
+@Composable
+private fun HalfCircleVinylRow(
+    discDiameter: Dp,
+    minHeight: Dp,
+    isPlaying: Boolean,
+    progressRatio: Float,
+    vinylRotation: Float,
+    onRotateVinyl: (Float) -> Unit,
+    onTogglePlay: () -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onSeekDelta: (Float) -> Unit
+) {
+    val discRadius = discDiameter / 2f
+    var lastAngle by remember { mutableFloatStateOf(0f) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubDeltaSec by remember { mutableFloatStateOf(0f) }
+    var shimmerTrigger by remember { mutableIntStateOf(0) }
+    val shimmerOffset = remember { Animatable(-1f) }
+
+    LaunchedEffect(shimmerTrigger) {
+        if (shimmerTrigger > 0) {
+            shimmerOffset.snapTo(-1f)
+            shimmerOffset.animateTo(2f, animationSpec = tween(durationMillis = 520))
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = minHeight)
+    ) {
+        // Fleeting scrub feedback pill shown only while actively dragging
+        if (isScrubbing && abs(scrubDeltaSec) >= 0.05f) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .zIndex(5f)
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(Color(0xE6171717))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                val sign = if (scrubDeltaSec > 0f) "+" else ""
+                Text(
+                    "$sign${String.format(Locale.US, "%.1f", scrubDeltaSec)}s",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color.White
+                )
+            }
+        }
+
+        // Far-left Previous button (icon only, safe clearance from edge gesture back zone)
+        IconButton(
+            onClick = onPrev,
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .padding(top = 12.dp)
+                .size(44.dp)
+                .shadow(4.dp, CircleShape)
+                .clip(CircleShape)
+                .background(Color(0xF5FFFFFF))
+                .border(1.dp, Color(0xFFE5E5E5), CircleShape)
+        ) {
+            SkipIcon(forward = false, color = Color(0xFF171717), modifier = Modifier.size(18.dp))
+        }
+
+        // Far-right Next button (icon only, safe clearance from edge gesture back zone)
+        IconButton(
+            onClick = onNext,
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(top = 12.dp)
+                .size(44.dp)
+                .shadow(4.dp, CircleShape)
+                .clip(CircleShape)
+                .background(Color(0xF5FFFFFF))
+                .border(1.dp, Color(0xFFE5E5E5), CircleShape)
+        ) {
+            SkipIcon(forward = true, color = Color(0xFF171717), modifier = Modifier.size(18.dp))
+        }
+
+        // Unclipped top-half circular vinyl disc stage
+        Column(
+            modifier = Modifier.align(Alignment.BottomCenter),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(discDiameter + 12.dp)
+                    .height(discRadius + 14.dp)
+                    .clipToBounds(),
+                contentAlignment = Alignment.BottomCenter
             ) {
                 Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .aspectRatio(1f)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Color(0xFFF9FAFB))
-                        .clickable { showAppPicker = true },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("Choose apps", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF171717))
-                }
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    FinanceTile(label = "Money Received", value = "₹50,500", onClick = { activeTab = "finance" })
-                    FinanceTile(label = "Money Spent", value = "₹14,159", onClick = { activeTab = "finance" })
-                }
-            }
-
-            // Row 3 — Half-Circle Interactive Vinyl Disc Player (360° = 10s scrubbing)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(175.dp)
-                    .clipToBounds(),
-                contentAlignment = Alignment.TopCenter
-            ) {
-                var lastAngle by remember { mutableFloatStateOf(0f) }
-                Image(
-                    painter = painterResource(id = R.drawable.vinyl_disc),
-                    contentDescription = "Vinyl disc",
-                    modifier = Modifier
-                        .size(340.dp)
-                        .offset(y = (-170).dp)
-                        .graphicsLayer { rotationZ = vinylRotation }
+                        .size(discDiameter)
+                        .offset(y = discRadius)
                         .pointerInput(Unit) {
-                            detectTapGestures { isPlaying = !isPlaying }
+                            detectTapGestures {
+                                shimmerTrigger++
+                                onTogglePlay()
+                            }
                         }
                         .pointerInput(Unit) {
                             detectDragGestures(
                                 onDragStart = { start ->
+                                    isScrubbing = true
+                                    scrubDeltaSec = 0f
                                     val c = Offset(size.width / 2f, size.height / 2f)
-                                    lastAngle = Math.toDegrees(atan2((start.y - c.y).toDouble(), (start.x - c.x).toDouble())).toFloat()
+                                    lastAngle = Math.toDegrees(
+                                        atan2((start.y - c.y).toDouble(), (start.x - c.x).toDouble())
+                                    ).toFloat()
                                 },
+                                onDragEnd = { isScrubbing = false },
+                                onDragCancel = { isScrubbing = false },
                                 onDrag = { change, _ ->
+                                    change.consume()
                                     val c = Offset(size.width / 2f, size.height / 2f)
-                                    val next = Math.toDegrees(atan2((change.position.y - c.y).toDouble(), (change.position.x - c.x).toDouble())).toFloat()
+                                    val next = Math.toDegrees(
+                                        atan2((change.position.y - c.y).toDouble(), (change.position.x - c.x).toDouble())
+                                    ).toFloat()
                                     var delta = (next - lastAngle) % 360f
                                     if (delta > 180f) delta -= 360f
                                     if (delta <= -180f) delta += 360f
                                     lastAngle = next
-                                    vinylRotation += delta
-                                    // Seek delta seconds = (delta / 360f) * 10f
+                                    val seekDelta = (delta / 360f) * 10f // 360° = 10s
+                                    scrubDeltaSec += seekDelta
+                                    onRotateVinyl(delta)
+                                    onSeekDelta(seekDelta)
                                 }
                             )
                         }
-                )
-            }
-        }
+                        .graphicsLayer { rotationZ = vinylRotation }
+                        .clip(CircleShape)
+                ) {
+                    // Base vinyl record image
+                    Image(
+                        painter = painterResource(id = R.drawable.vinyl_disc),
+                        contentDescription = if (isPlaying) "Pause vinyl" else "Play vinyl",
+                        modifier = Modifier.fillMaxSize()
+                    )
 
-        // Transparent Floating Fan Stack Navigation Bar
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = { activeTab = "home" }, modifier = Modifier.clip(CircleShape).background(Color(0xD9FFFFFF))) {
-                Icon(Icons.Default.Home, contentDescription = "Home", tint = Color(0xFF171717))
-            }
-            IconButton(onClick = { activeTab = "screentime" }, modifier = Modifier.clip(CircleShape).background(Color(0xD9FFFFFF))) {
-                Canvas(modifier = Modifier.size(20.dp)) {
-                    drawArc(Color(0xFF171717), -90f, 240f, false, style = Stroke(width = 4f, cap = StrokeCap.Round))
+                    // Center album-art circle / music-note placeholder (note sits cleanly in the visible top half)
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(discDiameter * 0.30f)
+                            .clip(CircleShape)
+                            .background(Color(0xFF1F2937))
+                            .border(2.dp, Color(0xFF111827), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        MusicNoteIcon(
+                            color = Color.White.copy(alpha = 0.90f),
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = discDiameter * 0.04f)
+                                .size(discDiameter * 0.09f)
+                        )
+                        // Center spindle hole
+                        Box(
+                            modifier = Modifier
+                                .size(discDiameter * 0.036f)
+                                .clip(CircleShape)
+                                .background(Color.White)
+                                .border(1.dp, Color(0xFF111827), CircleShape)
+                        )
+                    }
+
+                    // Linear gradient shimmer feedback triggered on play/pause tap
+                    if (shimmerOffset.value in -0.95f..1.95f) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val startX = size.width * shimmerOffset.value
+                            val bandW = size.width * 0.42f
+                            drawRect(
+                                brush = Brush.linearGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        Color.White.copy(alpha = 0.30f),
+                                        Color.Transparent
+                                    ),
+                                    start = Offset(startX, 0f),
+                                    end = Offset(startX + bandW, size.height)
+                                )
+                            )
+                        }
+                    }
                 }
             }
-            IconButton(onClick = { activeTab = "calendar" }, modifier = Modifier.clip(CircleShape).background(Color(0xD9FFFFFF))) {
-                Icon(Icons.Default.DateRange, contentDescription = "Calendar", tint = Color(0xFF171717))
-            }
-            IconButton(
-                onClick = { fanExpanded = !fanExpanded },
-                modifier = Modifier.clip(CircleShape).background(if (fanExpanded) Color(0xFF171717) else accentColor)
+
+            // Crisp hairline playback progress bar along bottom edge of half-disc
+            Box(
+                modifier = Modifier
+                    .width(discDiameter)
+                    .height(2.dp)
+                    .background(Color(0xFFE5E5E5))
             ) {
-                Icon(
-                    Icons.Default.Settings,
-                    contentDescription = "More",
-                    tint = Color.White,
-                    modifier = Modifier.rotate(if (fanExpanded) 45f else 0f)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progressRatio)
+                        .height(2.dp)
+                        .background(Color(0xFF171717))
                 )
             }
         }
+    }
+}
 
-        if (showAppPicker) {
-            val context = LocalContext.current
-            val installedApps = remember { UsageStatsHelper.getInstalledApps(context) }
-            var query by remember { mutableStateOf("") }
-            val filtered = installedApps.filter {
-                query.isBlank() || it.label.contains(query, ignoreCase = true) || it.packageName.contains(query, ignoreCase = true)
+@Composable
+private fun FanStackOverlay(
+    activeTab: String,
+    accentColor: Color,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    onDismiss: () -> Unit,
+    onNavigate: (String) -> Unit
+) {
+    val expandProgress by animateFloatAsState(
+        targetValue = if (expanded) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+        label = "fanExpand"
+    )
+    val toggleRotation by animateFloatAsState(
+        targetValue = if (expanded) 45f else 0f,
+        animationSpec = tween(durationMillis = 200),
+        label = "fanRotate"
+    )
+    val density = LocalDensity.current
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(10f)
+    ) {
+        // Subtle dismiss-on-outside-tap backdrop so menu never gets stuck open
+        if (expanded) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0x16000000))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss
+                    )
+            )
+        }
+
+        // Floating Bottom Navigation + Expanded Music & Settings Fan Stack
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .displayCutoutPadding()
+                .padding(bottom = 16.dp, start = 20.dp, end = 20.dp)
+        ) {
+            // Expanded Music & Settings pills anchored outside the 4-button Row so nav never shifts
+            if (expandProgress > 0.01f) {
+                val musicY = with(density) { (-66.dp * expandProgress).roundToPx() }
+                val settingsY = with(density) { (-118.dp * expandProgress).roundToPx() }
+
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .offset { IntOffset(x = 0, y = musicY) }
+                        .alpha(expandProgress)
+                        .scale(0.75f + 0.25f * expandProgress)
+                        .shadow(8.dp, RoundedCornerShape(99.dp))
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(if (activeTab == "music") accentColor else Color.White)
+                        .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(99.dp))
+                        .clickable { onNavigate("music") }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MusicNoteIcon(
+                        color = if (activeTab == "music") Color.White else Color(0xFF171717),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        "Music",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (activeTab == "music") Color.White else Color(0xFF171717),
+                        maxLines = 1
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .offset { IntOffset(x = 0, y = settingsY) }
+                        .alpha(expandProgress)
+                        .scale(0.75f + 0.25f * expandProgress)
+                        .shadow(8.dp, RoundedCornerShape(99.dp))
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(if (activeTab == "settings") accentColor else Color.White)
+                        .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(99.dp))
+                        .clickable { onNavigate("settings") }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Settings,
+                        contentDescription = "Settings",
+                        tint = if (activeTab == "settings") Color.White else Color(0xFF171717),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        "Settings",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (activeTab == "settings") Color.White else Color(0xFF171717),
+                        maxLines = 1
+                    )
+                }
             }
-            AlertDialog(
-                onDismissRequest = { showAppPicker = false },
-                containerColor = Color.White,
-                title = { Text("Choose apps", fontWeight = FontWeight.SemiBold) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            placeholder = { Text("Search installed apps...") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                NavCircleButton(
+                    active = activeTab == "home" || activeTab == "finance",
+                    onClick = { onNavigate("home") }
+                ) { tint ->
+                    Icon(Icons.Default.Home, contentDescription = "Home", tint = tint, modifier = Modifier.size(20.dp))
+                }
+
+                NavCircleButton(
+                    active = activeTab == "screentime",
+                    onClick = { onNavigate("screentime") }
+                ) { tint ->
+                    Canvas(modifier = Modifier.size(19.dp)) {
+                        drawArc(
+                            color = tint,
+                            startAngle = -90f,
+                            sweepAngle = 240f,
+                            useCenter = false,
+                            style = Stroke(width = 3.6f, cap = StrokeCap.Round)
                         )
-                        filtered.take(12).forEach { app ->
+                    }
+                }
+
+                NavCircleButton(
+                    active = activeTab == "calendar",
+                    onClick = { onNavigate("calendar") }
+                ) { tint ->
+                    Icon(Icons.Default.DateRange, contentDescription = "Calendar", tint = tint, modifier = Modifier.size(19.dp))
+                }
+
+                // 4th trigger button (+ rotates to ×, red ↔ black)
+                IconButton(
+                    onClick = onToggleExpanded,
+                    modifier = Modifier
+                        .size(50.dp)
+                        .shadow(10.dp, CircleShape)
+                        .clip(CircleShape)
+                        .background(if (expanded) Color(0xFF171717) else accentColor)
+                ) {
+                    Icon(
+                        Icons.Default.Add,
+                        contentDescription = if (expanded) "Close menu" else "More",
+                        tint = Color.White,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .rotate(toggleRotation)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavCircleButton(
+    active: Boolean,
+    onClick: () -> Unit,
+    content: @Composable (Color) -> Unit
+) {
+    val bg = if (active) Color(0xFF171717) else Color(0xEBFFFFFF)
+    val fg = if (active) Color.White else Color(0xFF262626)
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier
+            .size(48.dp)
+            .shadow(6.dp, CircleShape)
+            .clip(CircleShape)
+            .background(bg)
+            .border(1.dp, if (active) Color(0xFF171717) else Color(0xFFE5E5E5), CircleShape)
+    ) {
+        content(fg)
+    }
+}
+
+@Composable
+private fun AppSelectorDialog(
+    selectedPackages: Set<String>,
+    appStars: Map<String, Int>,
+    onUpdate: (Set<String>, Map<String, Int>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val installedApps = remember { UsageStatsHelper.getInstalledApps(context) }
+    var query by remember { mutableStateOf("") }
+
+    val filtered = remember(installedApps, query, selectedPackages, appStars) {
+        installedApps
+            .filter {
+                query.isBlank() ||
+                    it.label.contains(query, ignoreCase = true) ||
+                    it.packageName.contains(query, ignoreCase = true)
+            }
+            .sortedWith(
+                compareByDescending<com.qan.app.system.InstalledAppInfo> { appStars[it.packageName] ?: 0 }
+                    .thenByDescending { it.packageName in selectedPackages }
+                    .thenBy { it.label.lowercase() }
+            )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color.White,
+        title = { Text("Choose apps", fontWeight = FontWeight.SemiBold, color = Color(0xFF171717)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search installed apps...") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (filtered.isEmpty()) {
+                    Text(
+                        "No apps match \"$query\".",
+                        fontSize = 13.sp,
+                        color = Color(0xFF737373),
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(filtered, key = { it.packageName }) { app ->
                             val isSelected = app.packageName in selectedPackages
                             val stars = appStars[app.packageName] ?: 0
                             Row(
@@ -361,38 +1442,715 @@ private fun QanAppRoot() {
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (isSelected) Color(0xFFF3F4F6) else Color.White)
                                     .clickable {
-                                        selectedPackages = if (isSelected) selectedPackages - app.packageName else selectedPackages + app.packageName
-                                        if (isSelected) appStars = appStars - app.packageName
+                                        val nextSelected = if (isSelected) selectedPackages - app.packageName else selectedPackages + app.packageName
+                                        val nextStars = if (isSelected) appStars - app.packageName else appStars
+                                        onUpdate(nextSelected, nextStars)
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(app.label, fontSize = 13.sp, color = Color(0xFF171717))
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(if (isSelected) Color(0xFF171717) else Color(0xFFE5E5E5)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (isSelected) {
+                                            Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            app.label,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = Color(0xFF171717),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            app.packageName,
+                                            fontSize = 10.sp,
+                                            color = Color(0xFF737373),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                     for (level in 1..3) {
                                         Text(
                                             text = if (level <= stars) "★" else "☆",
-                                            fontSize = 16.sp,
+                                            fontSize = 18.sp,
                                             color = if (level <= stars) Color(0xFFF59E0B) else Color(0xFFD4D4D8),
-                                            modifier = Modifier.clickable {
-                                                val next = if (stars == level) 0 else level
-                                                appStars = if (next == 0) appStars - app.packageName else appStars + (app.packageName to next)
-                                                if (next > 0) selectedPackages = selectedPackages + app.packageName
-                                            }
+                                            modifier = Modifier
+                                                .clickable {
+                                                    val next = if (stars == level) 0 else level
+                                                    val nextStars = if (next == 0) appStars - app.packageName else appStars + (app.packageName to next)
+                                                    val nextSelected = if (next > 0) selectedPackages + app.packageName else selectedPackages
+                                                    onUpdate(nextSelected, nextStars)
+                                                }
+                                                .padding(horizontal = 2.dp)
                                         )
                                     }
                                 }
                             }
                         }
                     }
-                },
-                confirmButton = {
-                    TextButton(onClick = { showAppPicker = false }) {
-                        Text("Done", color = Color(0xFF171717), fontWeight = FontWeight.SemiBold)
+                }
+                Text(
+                    "${selectedPackages.size} selected · ${appStars.count { it.value > 0 }} starred",
+                    fontSize = 11.sp,
+                    color = Color(0xFF737373)
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Done", color = Color(0xFF171717), fontWeight = FontWeight.SemiBold)
+            }
+        }
+    )
+}
+
+@Composable
+private fun MusicPlayerContent(
+    boundedWidth: Dp,
+    accentColor: Color,
+    hasAudioPermission: Boolean,
+    tracks: List<LocalAudioTrack>,
+    currentTrackIndex: Int,
+    isPlaying: Boolean,
+    currentPositionMs: Int,
+    durationMs: Int,
+    onRequestPermissionAndScan: () -> Unit,
+    onSelectTrack: (Int) -> Unit,
+    onTogglePlay: () -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onSeekToMs: (Int) -> Unit,
+    onSaveAsRingtone: (String) -> Unit
+) {
+    val activeTrack = tracks.getOrNull(currentTrackIndex)
+    Column(
+        modifier = Modifier
+            .widthIn(max = 560.dp)
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(top = 18.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Text("Music", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color(0xFF171717))
+
+        if (!hasAudioPermission) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xF5FFFFFF))
+                    .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(20.dp))
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Scan local music", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF171717))
+                Text(
+                    "Allow audio access to play songs from your device (short clips and system tones are excluded).",
+                    fontSize = 12.sp,
+                    color = Color(0xFF737373)
+                )
+                Button(
+                    onClick = onRequestPermissionAndScan,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF171717))
+                ) {
+                    Text("Allow & Scan", color = Color.White, fontSize = 12.sp)
+                }
+            }
+        } else {
+            // Active Track Card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Color(0xF5FFFFFF))
+                    .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(22.dp))
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFF171717)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        MusicNoteIcon(color = Color.White, modifier = Modifier.size(22.dp))
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            activeTrack?.title ?: "No songs found",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF171717),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            activeTrack?.artist ?: "Add music files to your device",
+                            fontSize = 12.sp,
+                            color = Color(0xFF737373),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
+
+                Slider(
+                    value = if (durationMs > 0) currentPositionMs.toFloat().coerceIn(0f, durationMs.toFloat()) else 0f,
+                    onValueChange = { onSeekToMs(it.roundToInt()) },
+                    valueRange = 0f..(durationMs.coerceAtLeast(1).toFloat()),
+                    colors = SliderDefaults.colors(
+                        thumbColor = accentColor,
+                        activeTrackColor = accentColor,
+                        inactiveTrackColor = Color(0xFFE5E5E5)
+                    )
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(formatDurationSec(currentPositionMs / 1000), fontSize = 11.sp, color = Color(0xFF737373))
+                    Text(formatDurationSec(durationMs / 1000), fontSize = 11.sp, color = Color(0xFF737373))
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onPrev) {
+                        SkipIcon(forward = false, color = Color(0xFF171717), modifier = Modifier.size(20.dp))
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    IconButton(
+                        onClick = onTogglePlay,
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF171717))
+                    ) {
+                        if (isPlaying) {
+                            PauseIcon(color = Color.White, modifier = Modifier.size(20.dp))
+                        } else {
+                            Icon(Icons.Default.PlayArrow, contentDescription = "Play", tint = Color.White, modifier = Modifier.size(26.dp))
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    IconButton(onClick = onNext) {
+                        SkipIcon(forward = true, color = Color(0xFF171717), modifier = Modifier.size(20.dp))
+                    }
+                }
+
+                if (activeTrack != null) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { onSaveAsRingtone(activeTrack.title) }) {
+                            Text("Save as alarm tone", fontSize = 12.sp, color = accentColor, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            // Track Library
+            if (tracks.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color(0xF5FFFFFF))
+                        .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(20.dp))
+                        .padding(vertical = 6.dp)
+                ) {
+                    tracks.forEachIndexed { idx, track ->
+                        val active = idx == currentTrackIndex
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectTrack(idx) }
+                                .background(if (active) Color(0xFFF3F4F6) else Color.Transparent)
+                                .padding(horizontal = 16.dp, vertical = 11.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    track.title,
+                                    fontSize = 14.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = Color(0xFF171717),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    track.artist,
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF737373),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                formatDurationSec((track.durationMs / 1000L).toInt()),
+                                fontSize = 11.sp,
+                                color = Color(0xFF737373)
+                            )
+                        }
+                        if (idx < tracks.lastIndex) {
+                            HorizontalDivider(color = Color(0xFFF3F4F6))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsContent(
+    boundedWidth: Dp,
+    accentColor: Color,
+    selectedAppCount: Int,
+    hasUsageAccess: Boolean,
+    smsTrackingEnabled: Boolean,
+    ringtones: List<String>,
+    onChangeAccent: (Color) -> Unit,
+    onChooseApps: () -> Unit,
+    onOpenUsageAccess: () -> Unit,
+    onToggleSms: (Boolean) -> Unit,
+    onAddRingtone: (String) -> Unit,
+    onRenameRingtone: (String, String) -> Unit,
+    onDeleteRingtone: (String) -> Unit,
+    onPreviewRingtone: () -> Unit
+) {
+    var newTone by remember { mutableStateOf("") }
+    var editingTone by remember { mutableStateOf<String?>(null) }
+    var editingValue by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .widthIn(max = 560.dp)
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(top = 18.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Column {
+            Text("Settings", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color(0xFF171717))
+            Text("Hold for Shortcuts", fontSize = 12.sp, color = Color(0xFF737373))
+        }
+
+        // Touch Grid Dot Accent Color Palette (live-updates background dots immediately)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(Color(0xF5FFFFFF))
+                .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(20.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column {
+                Text("Touch Grid Accent", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF171717))
+                Text("Live-updates the dot-matrix ripple color.", fontSize = 12.sp, color = Color(0xFF737373))
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                ACCENT_OPTIONS.forEach { opt ->
+                    val selected = opt.color.toArgb() == accentColor.toArgb()
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) Color(0xFF171717) else Color(0xFFE5E5E5),
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .clickable { onChangeAccent(opt.color) }
+                            .padding(horizontal = 8.dp, vertical = 10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(opt.color),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (selected) {
+                                Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                            }
+                        }
+                        Text(opt.name, fontSize = 10.sp, color = Color(0xFF525252))
+                    }
+                }
+            }
+        }
+
+        // Screen Time Apps Shortcut
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(Color(0xF5FFFFFF))
+                .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(20.dp))
+                .padding(16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Screen Time Apps", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF171717))
+                Text(
+                    if (hasUsageAccess) "$selectedAppCount selected · Usage Access enabled"
+                    else "$selectedAppCount selected · Usage Access off",
+                    fontSize = 12.sp,
+                    color = Color(0xFF737373)
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!hasUsageAccess) {
+                    OutlinedButton(onClick = onOpenUsageAccess) {
+                        Text("Access", fontSize = 12.sp, color = Color(0xFF171717))
+                    }
+                }
+                Button(
+                    onClick = onChooseApps,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF171717))
+                ) {
+                    Text("Edit apps", fontSize = 12.sp, color = Color.White)
+                }
+            }
+        }
+
+        // Local SMS Finance Tracking Toggle
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(Color(0xF5FFFFFF))
+                .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(20.dp))
+                .padding(16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("Local SMS Finance Tracking", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF171717))
+                Text("Parses bank & UPI SMS strictly on-device when enabled.", fontSize = 12.sp, color = Color(0xFF737373))
+            }
+            Switch(
+                checked = smsTrackingEnabled,
+                onCheckedChange = onToggleSms,
+                colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF171717))
             )
+        }
+
+        // Alarm Ringtone Manager
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(Color(0xF5FFFFFF))
+                .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(20.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("Alarm Ringtones", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF171717))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = newTone,
+                    onValueChange = { newTone = it },
+                    placeholder = { Text("New ringtone name") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = {
+                        if (newTone.isNotBlank()) {
+                            onAddRingtone(newTone.trim())
+                            newTone = ""
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF171717))
+                ) {
+                    Text("Add", fontSize = 12.sp, color = Color.White)
+                }
+            }
+            ringtones.forEach { tone ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (editingTone == tone) {
+                        OutlinedTextField(
+                            value = editingValue,
+                            onValueChange = { editingValue = it },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = {
+                            if (editingValue.isNotBlank()) onRenameRingtone(tone, editingValue.trim())
+                            editingTone = null
+                        }) {
+                            Icon(Icons.Default.Check, contentDescription = "Save name", tint = Color(0xFF171717))
+                        }
+                    } else {
+                        Text(tone, fontSize = 13.sp, color = Color(0xFF171717), modifier = Modifier.weight(1f))
+                        Row {
+                            IconButton(onClick = onPreviewRingtone) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = "Preview", tint = Color(0xFF525252), modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(onClick = {
+                                editingTone = tone
+                                editingValue = tone
+                            }) {
+                                Icon(Icons.Default.Edit, contentDescription = "Rename", tint = Color(0xFF525252), modifier = Modifier.size(16.dp))
+                            }
+                            if (ringtones.size > 1) {
+                                IconButton(onClick = { onDeleteRingtone(tone) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete", tint = Color(0xFFEF4444), modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScreenTimeContent(
+    boundedWidth: Dp,
+    selectedPackages: Set<String>,
+    appStars: Map<String, Int>,
+    hasUsageAccess: Boolean,
+    onChooseApps: () -> Unit,
+    onGrantUsageAccess: () -> Unit
+) {
+    val context = LocalContext.current
+    val usageMap = remember(selectedPackages, hasUsageAccess) {
+        if (hasUsageAccess && selectedPackages.isNotEmpty()) {
+            UsageStatsHelper.getTodayAppUsageMinutes(context, selectedPackages)
+        } else {
+            emptyMap()
+        }
+    }
+    val totalMinutes = usageMap.values.sum()
+
+    Column(
+        modifier = Modifier
+            .widthIn(max = 560.dp)
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(top = 18.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Screen Time", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color(0xFF171717))
+            Button(
+                onClick = onChooseApps,
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF171717))
+            ) {
+                Text("Choose apps", fontSize = 12.sp, color = Color.White)
+            }
+        }
+
+        if (!hasUsageAccess) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xF5FFFFFF))
+                    .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(20.dp))
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Usage Access needed", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF171717))
+                Text("Enable Usage Access in Android Settings to measure today's screen time.", fontSize = 12.sp, color = Color(0xFF737373))
+                Button(
+                    onClick = onGrantUsageAccess,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF171717))
+                ) {
+                    Text("Grant Usage Access", fontSize = 12.sp, color = Color.White)
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xF5FFFFFF))
+                    .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(20.dp))
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Today total", fontSize = 12.sp, color = Color(0xFF737373))
+                Text(formatMinutes(totalMinutes), fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Color(0xFF171717))
+                selectedPackages.sorted().forEach { pkg ->
+                    val mins = usageMap[pkg] ?: 0
+                    val stars = appStars[pkg] ?: 0
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            pkg.substringAfterLast('.') + if (stars > 0) " " + "★".repeat(stars) else "",
+                            fontSize = 13.sp,
+                            color = Color(0xFF171717),
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(formatMinutes(mins), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF525252))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CalendarContent(boundedWidth: Dp, ringtones: List<String>) {
+    val todayLabel = remember {
+        SimpleDateFormat("EEEE, MMMM d", Locale.getDefault()).format(Calendar.getInstance().time)
+    }
+    Column(
+        modifier = Modifier
+            .widthIn(max = 560.dp)
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(top = 18.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Text("Calendar & Alarms", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color(0xFF171717))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(Color(0xF5FFFFFF))
+                .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(20.dp))
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(todayLabel, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF171717))
+            Text(
+                "Saved alarm tones: ${ringtones.joinToString(", ")}",
+                fontSize = 12.sp,
+                color = Color(0xFF737373)
+            )
+        }
+    }
+}
+
+@Composable
+private fun FinanceContent(
+    boundedWidth: Dp,
+    monthReceived: Float,
+    monthSpent: Float,
+    smsTrackingEnabled: Boolean,
+    onUpdateTotals: (Float, Float) -> Unit,
+    onBack: () -> Unit
+) {
+    var amountText by remember { mutableStateOf("") }
+    Column(
+        modifier = Modifier
+            .widthIn(max = 560.dp)
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(top = 18.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Monthly Finance", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color(0xFF171717))
+            TextButton(onClick = onBack) { Text("Done", color = Color(0xFF171717)) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+            Box(modifier = Modifier.weight(1f)) {
+                FinanceTile("Received", "₹${monthReceived.roundToInt()}") {}
+            }
+            Box(modifier = Modifier.weight(1f)) {
+                FinanceTile("Spent", "₹${monthSpent.roundToInt()}") {}
+            }
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(Color(0xF5FFFFFF))
+                .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(20.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                if (smsTrackingEnabled) "On-device SMS tracking is enabled." else "Manual entry (SMS tracking off in Settings).",
+                fontSize = 12.sp,
+                color = Color(0xFF737373)
+            )
+            OutlinedTextField(
+                value = amountText,
+                onValueChange = { amountText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                placeholder = { Text("Enter amount (₹)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = {
+                        val v = amountText.toFloatOrNull() ?: return@Button
+                        if (v > 0f) {
+                            onUpdateTotals(monthReceived + v, monthSpent)
+                            amountText = ""
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF171717))
+                ) { Text("+ Received", color = Color.White, fontSize = 12.sp) }
+                OutlinedButton(
+                    onClick = {
+                        val v = amountText.toFloatOrNull() ?: return@OutlinedButton
+                        if (v > 0f) {
+                            onUpdateTotals(monthReceived, monthSpent + v)
+                            amountText = ""
+                        }
+                    }
+                ) { Text("+ Spent", color = Color(0xFF171717), fontSize = 12.sp) }
+            }
         }
     }
 }
@@ -435,7 +2193,7 @@ private fun DotMatrixTouchGrid(accent: Color, pointerPos: Offset?, ripples: List
                     val waveRadius = ((frameMs - rp.startedAtMs) / 1000f) * waveSpeedPxPerSec
                     if (waveRadius < rp.maxRadius + waveBand) {
                         val dist = hypot((x - rp.center.x).toDouble(), (y - rp.center.y).toDouble()).toFloat()
-                        val bandDist = kotlin.math.abs(dist - waveRadius)
+                        val bandDist = abs(dist - waveRadius)
                         if (bandDist < waveBand) {
                             val fade = (1f - (waveRadius / rp.maxRadius).coerceIn(0f, 1f))
                             val shape = cos((bandDist / waveBand) * (Math.PI / 2.0)).toFloat()
@@ -467,11 +2225,88 @@ private fun FinanceTile(label: String, value: String, onClick: () -> Unit) {
             .height(92.dp)
             .clip(RoundedCornerShape(18.dp))
             .background(Color(0xFFF3F4F6))
+            .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
             .padding(14.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
         Text(label, fontSize = 12.sp, color = Color(0xFF525252))
         Text(value, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color(0xFF171717))
+    }
+}
+
+/** Lightweight Canvas vector icons (keeps APK lean with material-icons-core only). */
+@Composable
+private fun SkipIcon(forward: Boolean, color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val path = Path().apply {
+            if (forward) {
+                moveTo(w * 0.16f, h * 0.18f)
+                lineTo(w * 0.68f, h * 0.50f)
+                lineTo(w * 0.16f, h * 0.82f)
+                close()
+            } else {
+                moveTo(w * 0.84f, h * 0.18f)
+                lineTo(w * 0.32f, h * 0.50f)
+                lineTo(w * 0.84f, h * 0.82f)
+                close()
+            }
+        }
+        drawPath(path, color = color, style = Stroke(width = 2.2f, join = StrokeJoin.Round))
+        val barX = if (forward) w * 0.82f else w * 0.18f
+        drawLine(
+            color = color,
+            start = Offset(barX, h * 0.20f),
+            end = Offset(barX, h * 0.80f),
+            strokeWidth = 2.4f,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+@Composable
+private fun PauseIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val barW = size.width * 0.24f
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(size.width * 0.16f, size.height * 0.12f),
+            size = Size(barW, size.height * 0.76f),
+            cornerRadius = CornerRadius(3f, 3f)
+        )
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(size.width * 0.60f, size.height * 0.12f),
+            size = Size(barW, size.height * 0.76f),
+            cornerRadius = CornerRadius(3f, 3f)
+        )
+    }
+}
+
+@Composable
+private fun MusicNoteIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stemX = w * 0.58f
+        drawLine(
+            color = color,
+            start = Offset(stemX, h * 0.18f),
+            end = Offset(stemX, h * 0.72f),
+            strokeWidth = w * 0.10f,
+            cap = StrokeCap.Round
+        )
+        val flag = Path().apply {
+            moveTo(stemX, h * 0.18f)
+            lineTo(w * 0.86f, h * 0.30f)
+        }
+        drawPath(flag, color = color, style = Stroke(width = w * 0.10f, cap = StrokeCap.Round))
+        drawOval(
+            color = color,
+            topLeft = Offset(w * 0.18f, h * 0.58f),
+            size = Size(w * 0.44f, h * 0.30f)
+        )
     }
 }

@@ -35,12 +35,13 @@ object UsageStatsHelper {
     /** Loads all launchable apps installed on the user's device via PackageManager. */
     fun getInstalledApps(context: Context): List<InstalledAppInfo> {
         val pm: PackageManager = context.packageManager
-        val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
+        val mainIntent = Intent(Intent.ACTION_MAIN).apply {
             addCategory(Intent.CATEGORY_LAUNCHER)
         }
         return pm.queryIntentActivities(mainIntent, 0)
-            .map { resolveInfo ->
-                val pkg = resolveInfo.activityInfo.packageName
+            .mapNotNull { resolveInfo ->
+                val pkg = resolveInfo.activityInfo?.packageName ?: return@mapNotNull null
+                if (pkg == context.packageName) return@mapNotNull null
                 val label = resolveInfo.loadLabel(pm).toString().ifBlank { pkg }
                 InstalledAppInfo(packageName = pkg, label = label)
             }
