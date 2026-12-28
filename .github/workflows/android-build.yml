@@ -3,7 +3,14 @@ name: Build Qan Android APK
 on:
   push:
     branches: [main]
+    tags:
+      - "v*"
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version name (e.g. v1.0.0). Leave blank to auto-number."
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -26,18 +33,68 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      - name: Determine APK version and release tag
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          APP_VER=""
+          if [ -f "app/build.gradle.kts" ]; then
+            APP_VER=$(grep -E '^[[:space:]]*versionName\b' app/build.gradle.kts | head -n 1 | sed -nE "s/^[^'\"]*['\"]([^'\"]+)['\"].*/\1/p")
+          elif [ -f "app/build.gradle" ]; then
+            APP_VER=$(grep -E '^[[:space:]]*versionName\b' app/build.gradle | head -n 1 | sed -nE "s/^[^'\"]*['\"]([^'\"]+)['\"].*/\1/p")
+          fi
+          APP_VER="${APP_VER:-1.0.0}"
+
+          CLEAN_INPUT=$(echo "$INPUT_VERSION" | tr -d '[:space:]')
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            RELEASE_NAME="Qan ${TAG}"
+          elif [ -n "$CLEAN_INPUT" ]; then
+            case "$CLEAN_INPUT" in
+              v*) TAG="$CLEAN_INPUT" ;;
+              *)  TAG="v$CLEAN_INPUT" ;;
+            esac
+            RELEASE_NAME="Qan ${TAG}"
+          else
+            CLEAN_APP_VER="${APP_VER#v}"
+            TAG="v${CLEAN_APP_VER}-build.${GITHUB_RUN_NUMBER}"
+            RELEASE_NAME="Qan v${CLEAN_APP_VER} (Build ${GITHUB_RUN_NUMBER})"
+          fi
+
+          APK_NAME="Qan-${TAG}.apk"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "release_name=$RELEASE_NAME" >> "$GITHUB_OUTPUT"
+          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
+          echo "Built config -> tag=$TAG | release=$RELEASE_NAME | file=$APK_NAME"
+
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon
+
+      - name: Rename APK with version
+        run: |
+          SRC_APK=$(find app/build/outputs/apk/debug -maxdepth 1 -name "*.apk" | head -n 1)
+          if [ -z "$SRC_APK" ]; then
+            echo "::error::No debug APK found in app/build/outputs/apk/debug"
+            exit 1
+          fi
+          OUT_DIR="app/build/outputs/apk/release-named"
+          mkdir -p "$OUT_DIR"
+          cp "$SRC_APK" "$OUT_DIR/${{ steps.version.outputs.apk_name }}"
+          ls -lh "$OUT_DIR/"
 
       - name: Upload APK as Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: qan-apk
-          path: "**/build/outputs/apk/debug/*.apk"
+          name: Qan-${{ steps.version.outputs.tag }}
+          path: android/app/build/outputs/apk/release-named/${{ steps.version.outputs.apk_name }}
+          if-no-files-found: error
 
       - name: Attach APK to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: latest
-          name: Latest Build
-          files: "**/build/outputs/apk/debug/*.apk"
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: ${{ steps.version.outputs.release_name }}
+          target_commitish: ${{ github.sha }}
+          files: android/app/build/outputs/apk/release-named/${{ steps.version.outputs.apk_name }}
+          
