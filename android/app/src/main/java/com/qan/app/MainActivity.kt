@@ -66,6 +66,8 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -87,7 +89,9 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -102,6 +106,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -127,6 +132,7 @@ import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.qan.app.system.AlbumArtLoader
 import com.qan.app.system.LocalAudioTrack
 import com.qan.app.system.MediaAudioScanner
 import com.qan.app.system.UsageStatsHelper
@@ -252,6 +258,9 @@ private fun loadAppStarsMap(raw: String?): Map<String, Int> {
 private fun saveAppStarsMap(stars: Map<String, Int>): String =
     stars.entries.joinToString(";") { "${it.key}=${it.value}" }
 
+private fun isTrackHidden(track: LocalAudioTrack, hiddenKeys: Set<String>): Boolean =
+    track.id.toString() in hiddenKeys || track.contentUri.toString() in hiddenKeys
+
 @Suppress("DEPRECATION")
 @Composable
 private fun QanAppRoot() {
@@ -282,24 +291,28 @@ private fun QanAppRoot() {
     var hasUsageAccess by remember { mutableStateOf(UsageStatsHelper.hasUsageAccess(context)) }
     var usageRefreshTick by remember { mutableIntStateOf(0) }
 
+    // Hidden tracks, short-clip filter (default OFF), favorites, and playlist persistence
+    var hiddenTrackKeys by remember {
+        mutableStateOf(prefs.getStringSet("hidden_track_ids", emptySet()).orEmpty().toSet())
+    }
+    var hideShortClips by remember {
+        mutableStateOf(prefs.getBoolean("hide_short_clips", false))
+    }
+    var favoriteTrackIds by remember {
+        mutableStateOf(prefs.getStringSet("favorite_track_ids", emptySet()).orEmpty().toSet())
+    }
+    var playlistTrackIds by remember {
+        mutableStateOf(prefs.getStringSet("playlist_track_ids", emptySet()).orEmpty().toSet())
+    }
+    var playNextTrackId by remember { mutableStateOf<Long?>(null) }
+    var artRefreshTick by remember { mutableIntStateOf(0) }
+
     // Refresh Usage Access, foreground stats, and finance totals whenever returning from system Settings
     var monthReceived by remember { mutableFloatStateOf(prefs.getFloat("month_received", 0f)) }
     var monthSpent by remember { mutableFloatStateOf(prefs.getFloat("month_spent", 0f)) }
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                hasUsageAccess = UsageStatsHelper.hasUsageAccess(context)
-                usageRefreshTick++
-                monthReceived = prefs.getFloat("month_received", 0f)
-                monthSpent = prefs.getFloat("month_spent", 0f)
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
 
     // Real audio tracks via MediaAudioScanner (loaded only when permission granted)
-    var audioTracks by remember { mutableStateOf(emptyList<LocalAudioTrack>()) }
+    var allAudioTracks by remember { mutableStateOf(emptyList<LocalAudioTrack>()) }
     var currentTrackIndex by remember { mutableIntStateOf(0) }
     var isPlaying by remember { mutableStateOf(false) }
     var currentPositionMs by remember { mutableIntStateOf(0) }
@@ -317,6 +330,27 @@ private fun QanAppRoot() {
         )
     }
 
+    val visibleTracks = remember(allAudioTracks, hiddenTrackKeys, hideShortClips) {
+        allAudioTracks.filter { track ->
+            !isTrackHidden(track, hiddenTrackKeys) && (!hideShortClips || track.durationMs >= 30_000L)
+        }
+    }
+    val manuallyHiddenTracks = remember(allAudioTracks, hiddenTrackKeys) {
+        allAudioTracks.filter { isTrackHidden(it, hiddenTrackKeys) }
+    }
+
+    val latestVisibleTracks by rememberUpdatedState(visibleTracks)
+    val latestPlayNextId by rememberUpdatedState(playNextTrackId)
+    val latestCurrentIdx by rememberUpdatedState(currentTrackIndex)
+
+    LaunchedEffect(visibleTracks.size) {
+        if (visibleTracks.isEmpty()) {
+            currentTrackIndex = 0
+        } else if (currentTrackIndex >= visibleTracks.size) {
+            currentTrackIndex = visibleTracks.lastIndex
+        }
+    }
+
     val mediaPlayer = remember { MediaPlayer() }
     DisposableEffect(Unit) {
         onDispose {
@@ -325,19 +359,39 @@ private fun QanAppRoot() {
         }
     }
 
-    fun scanDeviceMusic() {
+    fun scanDeviceMusic(clearArtCache: Boolean = false) {
         if (ContextCompat.checkSelfPermission(context, audioPermission) == PackageManager.PERMISSION_GRANTED) {
             hasAudioPermission = true
-            audioTracks = runCatching { MediaAudioScanner.scanTracks(context) }.getOrDefault(emptyList())
-            if (currentTrackIndex >= audioTracks.size) currentTrackIndex = 0
+            if (clearArtCache) {
+                AlbumArtLoader.clearCache()
+                artRefreshTick++
+            }
+            allAudioTracks = runCatching { MediaAudioScanner.scanTracks(context) }.getOrDefault(emptyList())
         }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasUsageAccess = UsageStatsHelper.hasUsageAccess(context)
+                usageRefreshTick++
+                monthReceived = prefs.getFloat("month_received", 0f)
+                monthSpent = prefs.getFloat("month_spent", 0f)
+                val grantedNow = ContextCompat.checkSelfPermission(context, audioPermission) == PackageManager.PERMISSION_GRANTED
+                if (grantedNow && (!hasAudioPermission || allAudioTracks.isEmpty())) {
+                    scanDeviceMusic(clearArtCache = true)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(hasAudioPermission) {
         if (hasAudioPermission) scanDeviceMusic()
     }
 
-    val currentTrack = audioTracks.getOrNull(currentTrackIndex)
+    val currentTrack = visibleTracks.getOrNull(currentTrackIndex)
     var loadedTrackId by remember { mutableStateOf<Long?>(null) }
 
     fun loadAndOptionallyPlay(track: LocalAudioTrack?, autoPlay: Boolean) {
@@ -369,11 +423,21 @@ private fun QanAppRoot() {
             durationMs = mediaPlayer.duration.coerceAtLeast(track.durationMs.toInt())
             currentPositionMs = 0
             mediaPlayer.setOnCompletionListener {
-                if (audioTracks.isNotEmpty()) {
-                    currentTrackIndex = (currentTrackIndex + 1) % audioTracks.size
-                    loadAndOptionallyPlay(audioTracks[currentTrackIndex], autoPlay = true)
-                } else {
+                val list = latestVisibleTracks
+                if (list.isEmpty()) {
                     isPlaying = false
+                    return@setOnCompletionListener
+                }
+                val queuedId = latestPlayNextId
+                val queuedIdx = if (queuedId != null) list.indexOfFirst { it.id == queuedId } else -1
+                if (queuedIdx >= 0) {
+                    playNextTrackId = null
+                    currentTrackIndex = queuedIdx
+                    loadAndOptionallyPlay(list[queuedIdx], autoPlay = true)
+                } else {
+                    val nextIdx = (latestCurrentIdx + 1) % list.size
+                    currentTrackIndex = nextIdx
+                    loadAndOptionallyPlay(list[nextIdx], autoPlay = true)
                 }
             }
             if (autoPlay) {
@@ -429,10 +493,55 @@ private fun QanAppRoot() {
     }
 
     fun stepTrack(offset: Int) {
-        if (audioTracks.isEmpty()) return
-        val nextIdx = (currentTrackIndex + offset + audioTracks.size) % audioTracks.size
+        val list = latestVisibleTracks
+        if (list.isEmpty()) return
+        if (offset > 0) {
+            val queuedId = latestPlayNextId
+            val queuedIdx = if (queuedId != null) list.indexOfFirst { it.id == queuedId } else -1
+            if (queuedIdx >= 0) {
+                playNextTrackId = null
+                currentTrackIndex = queuedIdx
+                loadAndOptionallyPlay(list[queuedIdx], autoPlay = isPlaying)
+                return
+            }
+        }
+        val nextIdx = (latestCurrentIdx + offset + list.size) % list.size
         currentTrackIndex = nextIdx
-        loadAndOptionallyPlay(audioTracks[nextIdx], autoPlay = isPlaying)
+        loadAndOptionallyPlay(list[nextIdx], autoPlay = isPlaying)
+    }
+
+    fun hideTrack(track: LocalAudioTrack) {
+        // Persist id + URI string fallback ONLY — never delete or touch any file on storage
+        val updated = hiddenTrackKeys + track.id.toString() + track.contentUri.toString()
+        hiddenTrackKeys = updated
+        prefs.edit().putStringSet("hidden_track_ids", updated).apply()
+        if (playNextTrackId == track.id) playNextTrackId = null
+
+        val remaining = allAudioTracks.filter { candidate ->
+            !isTrackHidden(candidate, updated) && (!hideShortClips || candidate.durationMs >= 30_000L)
+        }
+        val wasCurrent = currentTrack?.id == track.id || loadedTrackId == track.id
+        if (wasCurrent) {
+            if (remaining.isEmpty()) {
+                currentTrackIndex = 0
+                loadAndOptionallyPlay(null, autoPlay = false)
+            } else {
+                val safeIdx = currentTrackIndex.coerceIn(0, remaining.lastIndex)
+                currentTrackIndex = safeIdx
+                loadAndOptionallyPlay(remaining[safeIdx], autoPlay = isPlaying)
+            }
+        }
+    }
+
+    fun restoreTrack(track: LocalAudioTrack) {
+        val updated = hiddenTrackKeys - track.id.toString() - track.contentUri.toString()
+        hiddenTrackKeys = updated
+        prefs.edit().putStringSet("hidden_track_ids", updated).apply()
+    }
+
+    fun restoreAllHiddenTracks() {
+        hiddenTrackKeys = emptySet()
+        prefs.edit().putStringSet("hidden_track_ids", emptySet()).apply()
     }
 
     // Playback rotation + progress polling (36°/sec = 1 full rotation per 10s)
@@ -458,7 +567,10 @@ private fun QanAppRoot() {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasAudioPermission = granted
-        if (granted) scanDeviceMusic()
+        if (granted) {
+            // Clear any stale cache and reload Music list immediately after permission grant
+            scanDeviceMusic(clearArtCache = true)
+        }
     }
 
     val smsPermLauncher = rememberLauncherForActivityResult(
@@ -520,6 +632,7 @@ private fun QanAppRoot() {
                     monthReceived = monthReceived,
                     monthSpent = monthSpent,
                     currentTrack = currentTrack,
+                    artRefreshTick = artRefreshTick,
                     isPlaying = isPlaying,
                     currentPositionMs = currentPositionMs,
                     durationMs = durationMs,
@@ -573,28 +686,48 @@ private fun QanAppRoot() {
                     boundedWidth = boundedWidth,
                     accentColor = accentColor,
                     hasAudioPermission = hasAudioPermission,
-                    tracks = audioTracks,
+                    tracks = visibleTracks,
+                    hiddenCount = manuallyHiddenTracks.size,
+                    favoriteTrackIds = favoriteTrackIds,
+                    playlistTrackIds = playlistTrackIds,
+                    playNextTrackId = playNextTrackId,
+                    artRefreshTick = artRefreshTick,
                     currentTrackIndex = currentTrackIndex,
                     isPlaying = isPlaying,
                     currentPositionMs = currentPositionMs,
                     durationMs = durationMs,
                     onRequestPermissionAndScan = {
-                        if (hasAudioPermission) scanDeviceMusic()
+                        if (hasAudioPermission) scanDeviceMusic(clearArtCache = true)
                         else audioPermLauncher.launch(audioPermission)
                     },
                     onSelectTrack = { idx ->
                         currentTrackIndex = idx
-                        loadAndOptionallyPlay(audioTracks.getOrNull(idx), autoPlay = true)
+                        loadAndOptionallyPlay(visibleTracks.getOrNull(idx), autoPlay = true)
                     },
                     onTogglePlay = { togglePlayback() },
                     onPrev = { stepTrack(-1) },
                     onNext = { stepTrack(1) },
                     onSeekToMs = { seekToMs(it) },
+                    onPlayNext = { track -> playNextTrackId = track.id },
+                    onTogglePlaylist = { track ->
+                        val key = track.id.toString()
+                        val updated = if (key in playlistTrackIds) playlistTrackIds - key else playlistTrackIds + key
+                        playlistTrackIds = updated
+                        prefs.edit().putStringSet("playlist_track_ids", updated).apply()
+                    },
+                    onToggleFavorite = { track ->
+                        val key = track.id.toString()
+                        val updated = if (key in favoriteTrackIds) favoriteTrackIds - key else favoriteTrackIds + key
+                        favoriteTrackIds = updated
+                        prefs.edit().putStringSet("favorite_track_ids", updated).apply()
+                    },
+                    onHideTrack = { track -> hideTrack(track) },
                     onSaveAsRingtone = { title ->
                         val updated = (ringtones + title).distinct()
                         ringtones = updated
                         prefs.edit().putStringSet("saved_ringtones", updated.toSet()).apply()
-                    }
+                    },
+                    onManageHiddenTracks = { activeTab = "settings" }
                 )
 
                 "settings" -> SettingsContent(
@@ -604,6 +737,15 @@ private fun QanAppRoot() {
                     hasUsageAccess = hasUsageAccess,
                     smsTrackingEnabled = smsTrackingEnabled,
                     ringtones = ringtones,
+                    hideShortClips = hideShortClips,
+                    hiddenTracks = manuallyHiddenTracks,
+                    hiddenKeyCount = hiddenTrackKeys.size,
+                    onToggleHideShortClips = { enabled ->
+                        hideShortClips = enabled
+                        prefs.edit().putBoolean("hide_short_clips", enabled).apply()
+                    },
+                    onRestoreTrack = { track -> restoreTrack(track) },
+                    onRestoreAllHiddenTracks = { restoreAllHiddenTracks() },
                     onChangeAccent = { color ->
                         accentColor = color
                         prefs.edit().putInt("accent_color", color.toArgb()).apply()
@@ -693,6 +835,7 @@ private fun HomeContent(
     monthReceived: Float,
     monthSpent: Float,
     currentTrack: LocalAudioTrack?,
+    artRefreshTick: Int,
     isPlaying: Boolean,
     currentPositionMs: Int,
     durationMs: Int,
@@ -1023,6 +1166,8 @@ private fun HomeContent(
         // Row 3 — True Top Half-Circle Interactive Vinyl Disc Player (no stray line, unclipped semicircle)
         HalfCircleVinylRow(
             discDiameter = discDiameter,
+            currentTrack = currentTrack,
+            artRefreshTick = artRefreshTick,
             isPlaying = isPlaying,
             vinylRotation = vinylRotation,
             onRotateVinyl = onRotateVinyl,
@@ -1241,6 +1386,8 @@ private fun RingBreakdownChart(
 @Composable
 private fun HalfCircleVinylRow(
     discDiameter: Dp,
+    currentTrack: LocalAudioTrack?,
+    artRefreshTick: Int,
     isPlaying: Boolean,
     vinylRotation: Float,
     onRotateVinyl: (Float) -> Unit,
@@ -1249,12 +1396,25 @@ private fun HalfCircleVinylRow(
     onNext: () -> Unit,
     onSeekDelta: (Float) -> Unit
 ) {
+    val context = LocalContext.current
     val discRadius = discDiameter / 2f
     var lastAngle by remember { mutableFloatStateOf(0f) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubDeltaSec by remember { mutableFloatStateOf(0f) }
     var shimmerTrigger by remember { mutableIntStateOf(0) }
     val shimmerOffset = remember { Animatable(-1f) }
+    val centerArt by produceState<ImageBitmap?>(
+        initialValue = currentTrack?.let { AlbumArtLoader.getCached(it.id) },
+        key1 = currentTrack?.id,
+        key2 = artRefreshTick
+    ) {
+        val track = currentTrack
+        if (track == null) {
+            value = null
+        } else if (value == null) {
+            value = AlbumArtLoader.load(context, track)
+        }
+    }
 
     LaunchedEffect(shimmerTrigger) {
         if (shimmerTrigger > 0) {
@@ -1379,7 +1539,7 @@ private fun HalfCircleVinylRow(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Circular center album-art cover (top half rises clearly inside semicircle)
+                // Circular center album-art cover (real song cover art or music-note placeholder)
                 Box(
                     modifier = Modifier
                         .align(Alignment.Center)
@@ -1389,13 +1549,23 @@ private fun HalfCircleVinylRow(
                         .border(2.5.dp, Color(0xFF111827), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    MusicNoteIcon(
-                        color = Color.White.copy(alpha = 0.92f),
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = discDiameter * 0.052f)
-                            .size(discDiameter * 0.095f)
-                    )
+                    val bitmap = centerArt
+                    if (bitmap != null) {
+                        Image(
+                            bitmap = bitmap,
+                            contentDescription = currentTrack?.title ?: "Album art",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        MusicNoteIcon(
+                            color = Color.White.copy(alpha = 0.92f),
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = discDiameter * 0.052f)
+                                .size(discDiameter * 0.095f)
+                        )
+                    }
                     // Center spindle hole at exact equator
                     Box(
                         modifier = Modifier
@@ -1759,11 +1929,54 @@ private fun AppSelectorDialog(
 }
 
 @Composable
+private fun TrackArtwork(
+    track: LocalAudioTrack?,
+    artRefreshTick: Int,
+    modifier: Modifier = Modifier,
+    iconSize: Dp = 20.dp
+) {
+    val context = LocalContext.current
+    val art by produceState<ImageBitmap?>(
+        initialValue = track?.let { AlbumArtLoader.getCached(it.id) },
+        key1 = track?.id,
+        key2 = artRefreshTick
+    ) {
+        if (track == null) {
+            value = null
+        } else if (value == null) {
+            value = AlbumArtLoader.load(context, track)
+        }
+    }
+
+    Box(
+        modifier = modifier.background(Color(0xFF171717)),
+        contentAlignment = Alignment.Center
+    ) {
+        val bitmap = art
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = track?.title ?: "Album art",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            MusicNoteIcon(color = Color.White, modifier = Modifier.size(iconSize))
+        }
+    }
+}
+
+@Composable
 private fun MusicPlayerContent(
     boundedWidth: Dp,
     accentColor: Color,
     hasAudioPermission: Boolean,
     tracks: List<LocalAudioTrack>,
+    hiddenCount: Int,
+    favoriteTrackIds: Set<String>,
+    playlistTrackIds: Set<String>,
+    playNextTrackId: Long?,
+    artRefreshTick: Int,
     currentTrackIndex: Int,
     isPlaying: Boolean,
     currentPositionMs: Int,
@@ -1774,7 +1987,12 @@ private fun MusicPlayerContent(
     onPrev: () -> Unit,
     onNext: () -> Unit,
     onSeekToMs: (Int) -> Unit,
-    onSaveAsRingtone: (String) -> Unit
+    onPlayNext: (LocalAudioTrack) -> Unit,
+    onTogglePlaylist: (LocalAudioTrack) -> Unit,
+    onToggleFavorite: (LocalAudioTrack) -> Unit,
+    onHideTrack: (LocalAudioTrack) -> Unit,
+    onSaveAsRingtone: (String) -> Unit,
+    onManageHiddenTracks: () -> Unit
 ) {
     val activeTrack = tracks.getOrNull(currentTrackIndex)
     Column(
@@ -1783,7 +2001,7 @@ private fun MusicPlayerContent(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
-            .padding(top = 18.dp, bottom = 96.dp),
+            .padding(top = 24.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Text("Music", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color(0xFF171717))
@@ -1800,7 +2018,7 @@ private fun MusicPlayerContent(
             ) {
                 Text("Scan local music", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF171717))
                 Text(
-                    "Allow audio access to play songs from your device (short clips and system tones are excluded).",
+                    "Allow audio access to play songs from your device.",
                     fontSize = 12.sp,
                     color = Color(0xFF737373)
                 )
@@ -1812,7 +2030,7 @@ private fun MusicPlayerContent(
                 }
             }
         } else {
-            // Active Track Card
+            // Active Track Card (Now Playing)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1826,15 +2044,14 @@ private fun MusicPlayerContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Box(
+                    TrackArtwork(
+                        track = activeTrack,
+                        artRefreshTick = artRefreshTick,
+                        iconSize = 22.dp,
                         modifier = Modifier
                             .size(54.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xFF171717)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        MusicNoteIcon(color = Color.White, modifier = Modifier.size(22.dp))
-                    }
+                    )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             activeTrack?.title ?: "No songs found",
@@ -1906,7 +2123,7 @@ private fun MusicPlayerContent(
                 }
             }
 
-            // Track Library
+            // Track Library with 44.dp rounded album-art thumbnails & expanded 3-dot menu
             if (tracks.isNotEmpty()) {
                 Column(
                     modifier = Modifier
@@ -1918,18 +2135,31 @@ private fun MusicPlayerContent(
                 ) {
                     tracks.forEachIndexed { idx, track ->
                         val active = idx == currentTrackIndex
+                        val isFav = track.id.toString() in favoriteTrackIds
+                        val inPlaylist = track.id.toString() in playlistTrackIds
+                        val isQueuedNext = playNextTrackId == track.id
+                        var menuExpanded by remember(track.id) { mutableStateOf(false) }
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { onSelectTrack(idx) }
                                 .background(if (active) Color(0xFFF3F4F6) else Color.Transparent)
-                                .padding(horizontal = 16.dp, vertical = 11.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                                .padding(start = 12.dp, end = 6.dp, top = 9.dp, bottom = 9.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            TrackArtwork(
+                                track = track,
+                                artRefreshTick = artRefreshTick,
+                                iconSize = 18.dp,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                            )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    track.title,
+                                    track.title + if (isFav) " ★" else "",
                                     fontSize = 14.sp,
                                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                     color = Color(0xFF171717),
@@ -1937,7 +2167,11 @@ private fun MusicPlayerContent(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    track.artist,
+                                    buildString {
+                                        append(track.artist)
+                                        if (isQueuedNext) append(" · Next")
+                                        else if (inPlaylist) append(" · Playlist")
+                                    },
                                     fontSize = 11.sp,
                                     color = Color(0xFF737373),
                                     maxLines = 1,
@@ -1949,11 +2183,93 @@ private fun MusicPlayerContent(
                                 fontSize = 11.sp,
                                 color = Color(0xFF737373)
                             )
+                            Box {
+                                IconButton(
+                                    onClick = { menuExpanded = true },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    MoreDotsIcon(
+                                        color = Color(0xFF525252),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = menuExpanded,
+                                    onDismissRequest = { menuExpanded = false },
+                                    modifier = Modifier.background(Color.White)
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Play Next", fontSize = 13.sp, color = Color(0xFF171717)) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onPlayNext(track)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (inPlaylist) "Remove from Playlist" else "Add to Playlist",
+                                                fontSize = 13.sp,
+                                                color = Color(0xFF171717)
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onTogglePlaylist(track)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Set as Ringtone", fontSize = 13.sp, color = Color(0xFF171717)) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onSaveAsRingtone(track.title)
+                                        }
+                                    )
+                                    HorizontalDivider(color = Color(0xFFF3F4F6))
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (isFav) "Remove from Favorites" else "Favorite",
+                                                fontSize = 13.sp,
+                                                color = Color(0xFF171717)
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onToggleFavorite(track)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                "Do not show in app (Hide)",
+                                                fontSize = 13.sp,
+                                                color = Color(0xFFEF4444)
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onHideTrack(track)
+                                        }
+                                    )
+                                }
+                            }
                         }
                         if (idx < tracks.lastIndex) {
                             HorizontalDivider(color = Color(0xFFF3F4F6))
                         }
                     }
+                }
+            }
+
+            // Small link at bottom of Music screen to manage hidden tracks in Settings
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                TextButton(onClick = onManageHiddenTracks) {
+                    Text(
+                        if (hiddenCount > 0) "Manage hidden tracks ($hiddenCount)" else "Manage hidden tracks",
+                        fontSize = 12.sp,
+                        color = Color(0xFF737373)
+                    )
                 }
             }
         }
@@ -1968,6 +2284,12 @@ private fun SettingsContent(
     hasUsageAccess: Boolean,
     smsTrackingEnabled: Boolean,
     ringtones: List<String>,
+    hideShortClips: Boolean,
+    hiddenTracks: List<LocalAudioTrack>,
+    hiddenKeyCount: Int,
+    onToggleHideShortClips: (Boolean) -> Unit,
+    onRestoreTrack: (LocalAudioTrack) -> Unit,
+    onRestoreAllHiddenTracks: () -> Unit,
     onChangeAccent: (Color) -> Unit,
     onChooseApps: () -> Unit,
     onOpenUsageAccess: () -> Unit,
@@ -1987,7 +2309,7 @@ private fun SettingsContent(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
-            .padding(top = 18.dp, bottom = 96.dp),
+            .padding(top = 24.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Column {
@@ -2076,6 +2398,92 @@ private fun SettingsContent(
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF171717))
                 ) {
                     Text("Edit apps", fontSize = 12.sp, color = Color.White)
+                }
+            }
+        }
+
+        // Hidden tracks & audio filters
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(Color(0xF5FFFFFF))
+                .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(20.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Hidden tracks & audio filters", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF171717))
+                    Text("Files stay safely on your phone storage.", fontSize = 12.sp, color = Color(0xFF737373))
+                }
+                if (hiddenTracks.isNotEmpty() || hiddenKeyCount > 0) {
+                    TextButton(onClick = onRestoreAllHiddenTracks) {
+                        Text("Restore all", fontSize = 12.sp, color = accentColor, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("Hide short clips (under 30s)", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Color(0xFF171717))
+                    Text("Filters clips shorter than 30 seconds without deleting them.", fontSize = 11.sp, color = Color(0xFF737373))
+                }
+                Switch(
+                    checked = hideShortClips,
+                    onCheckedChange = onToggleHideShortClips,
+                    colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF171717))
+                )
+            }
+
+            HorizontalDivider(color = Color(0xFFF3F4F6))
+
+            if (hiddenTracks.isEmpty()) {
+                Text(
+                    if (hiddenKeyCount > 0) "Hidden tracks will appear here once audio permission is enabled."
+                    else "No hidden songs.",
+                    fontSize = 12.sp,
+                    color = Color(0xFF737373)
+                )
+            } else {
+                hiddenTracks.forEachIndexed { idx, track ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                track.title,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color(0xFF171717),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                "${track.artist} · ${formatDurationSec((track.durationMs / 1000L).toInt())}",
+                                fontSize = 11.sp,
+                                color = Color(0xFF737373),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OutlinedButton(onClick = { onRestoreTrack(track) }) {
+                            Text("Restore", fontSize = 11.sp, color = Color(0xFF171717))
+                        }
+                    }
+                    if (idx < hiddenTracks.lastIndex) {
+                        HorizontalDivider(color = Color(0xFFF3F4F6))
+                    }
                 }
             }
         }
@@ -2599,6 +3007,17 @@ private fun PauseIcon(color: Color, modifier: Modifier = Modifier) {
             size = Size(barW, size.height * 0.76f),
             cornerRadius = CornerRadius(3f, 3f)
         )
+    }
+}
+
+@Composable
+private fun MoreDotsIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val cx = size.width / 2f
+        val r = size.minDimension * 0.11f
+        drawCircle(color = color, radius = r, center = Offset(cx, size.height * 0.22f))
+        drawCircle(color = color, radius = r, center = Offset(cx, size.height * 0.50f))
+        drawCircle(color = color, radius = r, center = Offset(cx, size.height * 0.78f))
     }
 }
 

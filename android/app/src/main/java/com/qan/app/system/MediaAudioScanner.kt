@@ -24,9 +24,9 @@ object MediaAudioScanner {
 
     /**
      * Scans local audio via MediaStore, excluding:
-     * - Clips shorter than 30 seconds
      * - Ringtones/, Notifications/, Alarms/, Call/ folders
      * - System ringtone / alarm / notification flags
+     * Short clips (< 30s) are filtered dynamically by the user's Settings toggle (default OFF).
      */
     fun scanTracks(context: Context): List<LocalAudioTrack> {
         val projection = arrayOf(
@@ -45,8 +45,8 @@ object MediaAudioScanner {
         context.contentResolver.query(
             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
             projection,
-            "${MediaStore.Audio.Media.DURATION} >= ?",
-            arrayOf("30000"),
+            null,
+            null,
             "${MediaStore.Audio.Media.TITLE} ASC"
         )?.use { cursor ->
             val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
