@@ -5,6 +5,18 @@ import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
 
+enum class MusicSortOption(val prefKey: String, val label: String) {
+    ALPHABETICAL("alpha", "Alphabetical (A–Z)"),
+    NEWEST_FIRST("newest", "Newest first"),
+    OLDEST_FIRST("oldest", "Oldest first"),
+    RECENTLY_MODIFIED("modified", "Recently modified");
+
+    companion object {
+        fun fromPref(raw: String?): MusicSortOption =
+            entries.firstOrNull { it.prefKey == raw } ?: ALPHABETICAL
+    }
+}
+
 data class LocalAudioTrack(
     val id: Long,
     val title: String,
@@ -13,7 +25,9 @@ data class LocalAudioTrack(
     val durationMs: Long,
     val contentUri: Uri,
     val albumArtUri: Uri,
-    val relativePath: String
+    val relativePath: String,
+    val dateAddedSec: Long = 0L,
+    val dateModifiedSec: Long = 0L
 )
 
 object MediaAudioScanner {
@@ -23,10 +37,9 @@ object MediaAudioScanner {
     )
 
     /**
-     * Scans local audio via MediaStore, excluding:
-     * - Ringtones/, Notifications/, Alarms/, Call/ folders
-     * - System ringtone / alarm / notification flags
-     * Short clips (< 30s) are filtered dynamically by the user's Settings toggle (default OFF).
+     * Scans local audio via MediaStore (call strictly on Dispatchers.IO).
+     * Never decodes bitmaps during scanning. Excludes system ringtones/alarms/notifications
+     * and excluded folders; short clips (< 30s) are filtered dynamically by Settings toggle.
      */
     fun scanTracks(context: Context): List<LocalAudioTrack> {
         val projection = arrayOf(
@@ -36,6 +49,8 @@ object MediaAudioScanner {
             MediaStore.Audio.Media.ALBUM_ID,
             MediaStore.Audio.Media.DURATION,
             MediaStore.Audio.Media.DATA,
+            MediaStore.Audio.Media.DATE_ADDED,
+            MediaStore.Audio.Media.DATE_MODIFIED,
             MediaStore.Audio.Media.IS_RINGTONE,
             MediaStore.Audio.Media.IS_ALARM,
             MediaStore.Audio.Media.IS_NOTIFICATION
@@ -47,7 +62,7 @@ object MediaAudioScanner {
             projection,
             null,
             null,
-            "${MediaStore.Audio.Media.TITLE} ASC"
+            "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
         )?.use { cursor ->
             val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
             val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
@@ -55,6 +70,8 @@ object MediaAudioScanner {
             val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
             val durCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
             val pathCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
+            val addedCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
+            val modCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
             val ringCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.IS_RINGTONE)
             val alarmCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.IS_ALARM)
             val notifCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.IS_NOTIFICATION)
@@ -68,20 +85,24 @@ object MediaAudioScanner {
 
                 val id = cursor.getLong(idCol)
                 val albumId = cursor.getLong(albumCol)
+                val added = if (addedCol >= 0) cursor.getLong(addedCol) else 0L
+                val modified = if (modCol >= 0) cursor.getLong(modCol) else 0L
                 tracks.add(
                     LocalAudioTrack(
                         id = id,
-                        title = cursor.getString(titleCol).orEmpty(),
+                        title = cursor.getString(titleCol).orEmpty().ifBlank { "Untitled" },
                         artist = cursor.getString(artistCol).orEmpty().ifBlank { "Unknown" },
                         albumId = albumId,
-                        durationMs = cursor.getLong(durCol),
+                        durationMs = cursor.getLong(durCol).coerceAtLeast(0L),
                         contentUri = ContentUris.withAppendedId(
                             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id
                         ),
                         albumArtUri = ContentUris.withAppendedId(
                             Uri.parse("content://media/external/audio/albumart"), albumId
                         ),
-                        relativePath = path
+                        relativePath = path,
+                        dateAddedSec = added,
+                        dateModifiedSec = modified
                     )
                 )
             }

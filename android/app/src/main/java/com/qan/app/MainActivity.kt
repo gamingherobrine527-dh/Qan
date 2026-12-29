@@ -2,14 +2,12 @@ package com.qan.app
 
 import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
-import android.media.MediaPlayer
 import android.media.RingtoneManager
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -25,12 +23,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -49,6 +49,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -82,17 +83,18 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -103,6 +105,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -117,26 +120,33 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import androidx.core.content.ContextCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import com.qan.app.system.AlbumArtLoader
+import com.qan.app.system.CalendarEntry
+import com.qan.app.system.InstalledAppInfo
 import com.qan.app.system.LocalAudioTrack
-import com.qan.app.system.MediaAudioScanner
+import com.qan.app.system.MusicSortOption
+import com.qan.app.system.PlaybackSnapshot
+import com.qan.app.system.QanStateHolder
+import com.qan.app.system.TouchGridState
+import com.qan.app.system.UsageCacheState
 import com.qan.app.system.UsageStatsHelper
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -148,18 +158,20 @@ import kotlin.math.roundToInt
 
 /**
  * Pure native Android entry point for Qan (com.qan.app).
- * Strict white-mode UI with edge-to-edge Dot-Matrix Touch Grid + expanding ripple wave,
- * SwiftPieces 7-row Activity Heatmap gated by real Usage Access & starred apps,
- * unclipped Row 3 Half-Circle Vinyl Disc Player (top half visible, 360° = 10s scrubbing),
- * searchable All-Apps Selector with 1-3 stars, and floating Fan Stack overlay (Music & Settings).
+ * Zero blocking I/O on the main thread: all SharedPreferences, MediaStore, UsageStatsManager,
+ * PackageManager, sorting/filtering, calendar JSON, and MediaPlayer.prepareAsync() live in
+ * QanStateHolder on background dispatchers.
  */
 class MainActivity : ComponentActivity() {
+    private lateinit var stateHolder: QanStateHolder
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
         )
         super.onCreate(savedInstanceState)
+        stateHolder = QanStateHolder(applicationContext)
         setContent {
             MaterialTheme(
                 colorScheme = lightColorScheme(
@@ -169,9 +181,32 @@ class MainActivity : ComponentActivity() {
                     onSurface = Color(0xFF171717)
                 )
             ) {
-                QanAppRoot()
+                QanAppRoot(
+                    stateHolder = stateHolder,
+                    onFinishApp = { finish() }
+                )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::stateHolder.isInitialized) stateHolder.onResume()
+    }
+
+    override fun onPause() {
+        if (::stateHolder.isInitialized) stateHolder.onPauseOrStop()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        if (::stateHolder.isInitialized) stateHolder.onPauseOrStop()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        if (::stateHolder.isInitialized) stateHolder.release()
+        super.onDestroy()
     }
 }
 
@@ -185,8 +220,6 @@ private val ACCENT_OPTIONS = listOf(
     AccentOption("amber", "Amber", Color(0xFFF59E0B)),
     AccentOption("slate", "Graphite", Color(0xFF334155))
 )
-
-private data class DotRipple(val center: Offset, val startedAtMs: Long, val maxRadius: Float)
 
 private data class HeatmapStreaks(
     val currentStreak: Int,
@@ -204,13 +237,17 @@ private fun heatmapColor(minutes: Int): Color = when {
     else -> Color(0xFF7F1D1D) // Darkest red swatch
 }
 
+/**
+ * Counts consecutive active days (minutes > 0) ending today, or ending yesterday
+ * if today has not yet crossed the active threshold.
+ */
 private fun computeHeatmapStreaks(days: List<Int>): HeatmapStreaks {
     var activeDays = 0
     var longest = 0
     var running = 0
     for (mins in days) {
-        if (mins > 0) activeDays++
-        if (mins <= 60) {
+        if (mins > 0) {
+            activeDays++
             running++
             if (running > longest) longest = running
         } else {
@@ -218,8 +255,17 @@ private fun computeHeatmapStreaks(days: List<Int>): HeatmapStreaks {
         }
     }
     var current = 0
-    for (i in days.lastIndex downTo 0) {
-        if (days[i] <= 60) current++ else break
+    if (days.isNotEmpty()) {
+        val startIdx = when {
+            days.last() > 0 -> days.lastIndex
+            days.size >= 2 && days[days.lastIndex - 1] > 0 -> days.lastIndex - 1
+            else -> -1
+        }
+        if (startIdx >= 0) {
+            for (i in startIdx downTo 0) {
+                if (days[i] > 0) current++ else break
+            }
+        }
     }
     return HeatmapStreaks(currentStreak = current, longestStreak = longest, activeDays = activeDays)
 }
@@ -231,9 +277,17 @@ private fun formatHeatmapDayLabel(daysFromEnd: Int): String {
     return SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(cal.time)
 }
 
-private fun formatDurationSec(seconds: Int): String {
-    val safe = seconds.coerceAtLeast(0)
-    return "${safe / 60}:${(safe % 60).toString().padStart(2, '0')}"
+/** Formats durations cleanly: H:MM:SS for >= 60 minutes, M:SS otherwise. */
+private fun formatDurationMs(durationMs: Long): String {
+    val totalSec = (durationMs / 1000L).coerceAtLeast(0L)
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    val s = totalSec % 60L
+    return if (h > 0L) {
+        "$h:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}"
+    } else {
+        "$m:${s.toString().padStart(2, '0')}"
+    }
 }
 
 private fun formatMinutes(minutes: Int): String {
@@ -243,334 +297,69 @@ private fun formatMinutes(minutes: Int): String {
     return if (h == 0) "${m}m" else if (m == 0) "${h}h" else "${h}h ${m}m"
 }
 
-private fun loadAppStarsMap(raw: String?): Map<String, Int> {
-    if (raw.isNullOrBlank()) return emptyMap()
-    return raw.split(";")
-        .mapNotNull { entry ->
-            val parts = entry.split("=")
-            if (parts.size != 2) return@mapNotNull null
-            val stars = parts[1].toIntOrNull()?.coerceIn(1, 3) ?: return@mapNotNull null
-            parts[0] to stars
-        }
-        .toMap()
+private fun formatDateKey(cal: Calendar): String {
+    val y = cal.get(Calendar.YEAR)
+    val m = cal.get(Calendar.MONTH) + 1
+    val d = cal.get(Calendar.DAY_OF_MONTH)
+    return "${y}-${m.toString().padStart(2, '0')}-${d.toString().padStart(2, '0')}"
 }
 
-private fun saveAppStarsMap(stars: Map<String, Int>): String =
-    stars.entries.joinToString(";") { "${it.key}=${it.value}" }
-
-private fun isTrackHidden(track: LocalAudioTrack, hiddenKeys: Set<String>): Boolean =
-    track.id.toString() in hiddenKeys || track.contentUri.toString() in hiddenKeys
-
-@Suppress("DEPRECATION")
-@Composable
-private fun QanAppRoot() {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val prefs = remember { context.getSharedPreferences("qan_prefs", Context.MODE_PRIVATE) }
-
-    var accentColor by remember {
-        mutableStateOf(Color(prefs.getInt("accent_color", Color(0xFFEF4444).toArgb())))
+private fun formatAlarmTime(hour24: Int, minute: Int): String {
+    val amPm = if (hour24 >= 12) "PM" else "AM"
+    val h12 = when {
+        hour24 == 0 -> 12
+        hour24 > 12 -> hour24 - 12
+        else -> hour24
     }
+    return "$h12:${minute.toString().padStart(2, '0')} $amPm"
+}
+
+private fun dateKeyToPrettyLabel(dateKey: String): String = runCatching {
+    val parts = dateKey.split("-")
+    val cal = Calendar.getInstance().apply {
+        set(Calendar.YEAR, parts[0].toInt())
+        set(Calendar.MONTH, parts[1].toInt() - 1)
+        set(Calendar.DAY_OF_MONTH, parts[2].toInt())
+    }
+    SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(cal.time)
+}.getOrDefault(dateKey)
+
+@Composable
+private fun QanAppRoot(
+    stateHolder: QanStateHolder,
+    onFinishApp: () -> Unit
+) {
+    val context = LocalContext.current
+    val prefsState by stateHolder.prefsState.collectAsState()
+    val usageState by stateHolder.usageState.collectAsState()
+    val musicState by stateHolder.musicState.collectAsState()
+    val calendarEntries by stateHolder.calendarEntries.collectAsState()
+    val playbackSnapshot by stateHolder.playbackSnapshot.collectAsState()
+    val currentTrack by stateHolder.currentTrack.collectAsState()
+    val isPlaying by stateHolder.isPlaying.collectAsState()
+    val playNextQueue by stateHolder.playNextQueue.collectAsState()
+    val lastPlayedTrackId by stateHolder.lastPlayedTrackId.collectAsState()
+
     var activeTab by remember { mutableStateOf("home") }
     var fanExpanded by remember { mutableStateOf(false) }
     var showAppPicker by remember { mutableStateOf(false) }
 
-    var selectedPackages by remember {
-        mutableStateOf(prefs.getStringSet("selected_packages", emptySet()).orEmpty().toSet())
-    }
-    var appStars by remember {
-        mutableStateOf(loadAppStarsMap(prefs.getString("app_stars", "")))
-    }
-    var smsTrackingEnabled by remember {
-        mutableStateOf(prefs.getBoolean("sms_tracking_enabled", false))
-    }
-    var ringtones by remember {
-        val saved = prefs.getStringSet("saved_ringtones", null)
-        mutableStateOf(saved?.toList()?.sorted() ?: listOf("Qan Morning"))
-    }
-    var hasUsageAccess by remember { mutableStateOf(UsageStatsHelper.hasUsageAccess(context)) }
-    var usageRefreshTick by remember { mutableIntStateOf(0) }
-
-    // Hidden tracks, short-clip filter (default OFF), favorites, and playlist persistence
-    var hiddenTrackKeys by remember {
-        mutableStateOf(prefs.getStringSet("hidden_track_ids", emptySet()).orEmpty().toSet())
-    }
-    var hideShortClips by remember {
-        mutableStateOf(prefs.getBoolean("hide_short_clips", false))
-    }
-    var favoriteTrackIds by remember {
-        mutableStateOf(prefs.getStringSet("favorite_track_ids", emptySet()).orEmpty().toSet())
-    }
-    var playlistTrackIds by remember {
-        mutableStateOf(prefs.getStringSet("playlist_track_ids", emptySet()).orEmpty().toSet())
-    }
-    var playNextTrackId by remember { mutableStateOf<Long?>(null) }
-    var artRefreshTick by remember { mutableIntStateOf(0) }
-
-    // Refresh Usage Access, foreground stats, and finance totals whenever returning from system Settings
-    var monthReceived by remember { mutableFloatStateOf(prefs.getFloat("month_received", 0f)) }
-    var monthSpent by remember { mutableFloatStateOf(prefs.getFloat("month_spent", 0f)) }
-
-    // Real audio tracks via MediaAudioScanner (loaded only when permission granted)
-    var allAudioTracks by remember { mutableStateOf(emptyList<LocalAudioTrack>()) }
-    var currentTrackIndex by remember { mutableIntStateOf(0) }
-    var isPlaying by remember { mutableStateOf(false) }
-    var currentPositionMs by remember { mutableIntStateOf(0) }
-    var durationMs by remember { mutableIntStateOf(0) }
-    var vinylRotation by remember { mutableFloatStateOf(0f) }
-
-    val audioPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        Manifest.permission.READ_MEDIA_AUDIO
-    } else {
-        Manifest.permission.READ_EXTERNAL_STORAGE
-    }
-    var hasAudioPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, audioPermission) == PackageManager.PERMISSION_GRANTED
-        )
-    }
-
-    val visibleTracks = remember(allAudioTracks, hiddenTrackKeys, hideShortClips) {
-        allAudioTracks.filter { track ->
-            !isTrackHidden(track, hiddenTrackKeys) && (!hideShortClips || track.durationMs >= 30_000L)
+    // Always persist playback snapshot on Back press
+    BackHandler {
+        stateHolder.persistPlaybackSnapshotNow()
+        if (fanExpanded) {
+            fanExpanded = false
+        } else if (activeTab != "home") {
+            activeTab = "home"
+        } else {
+            onFinishApp()
         }
     }
-    val manuallyHiddenTracks = remember(allAudioTracks, hiddenTrackKeys) {
-        allAudioTracks.filter { isTrackHidden(it, hiddenTrackKeys) }
-    }
-
-    val latestVisibleTracks by rememberUpdatedState(visibleTracks)
-    val latestPlayNextId by rememberUpdatedState(playNextTrackId)
-    val latestCurrentIdx by rememberUpdatedState(currentTrackIndex)
-
-    LaunchedEffect(visibleTracks.size) {
-        if (visibleTracks.isEmpty()) {
-            currentTrackIndex = 0
-        } else if (currentTrackIndex >= visibleTracks.size) {
-            currentTrackIndex = visibleTracks.lastIndex
-        }
-    }
-
-    val mediaPlayer = remember { MediaPlayer() }
-    DisposableEffect(Unit) {
-        onDispose {
-            runCatching { mediaPlayer.stop() }
-            mediaPlayer.release()
-        }
-    }
-
-    fun scanDeviceMusic(clearArtCache: Boolean = false) {
-        if (ContextCompat.checkSelfPermission(context, audioPermission) == PackageManager.PERMISSION_GRANTED) {
-            hasAudioPermission = true
-            if (clearArtCache) {
-                AlbumArtLoader.clearCache()
-                artRefreshTick++
-            }
-            allAudioTracks = runCatching { MediaAudioScanner.scanTracks(context) }.getOrDefault(emptyList())
-        }
-    }
-
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                hasUsageAccess = UsageStatsHelper.hasUsageAccess(context)
-                usageRefreshTick++
-                monthReceived = prefs.getFloat("month_received", 0f)
-                monthSpent = prefs.getFloat("month_spent", 0f)
-                val grantedNow = ContextCompat.checkSelfPermission(context, audioPermission) == PackageManager.PERMISSION_GRANTED
-                if (grantedNow && (!hasAudioPermission || allAudioTracks.isEmpty())) {
-                    scanDeviceMusic(clearArtCache = true)
-                }
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    LaunchedEffect(hasAudioPermission) {
-        if (hasAudioPermission) scanDeviceMusic()
-    }
-
-    val currentTrack = visibleTracks.getOrNull(currentTrackIndex)
-    var loadedTrackId by remember { mutableStateOf<Long?>(null) }
-
-    fun loadAndOptionallyPlay(track: LocalAudioTrack?, autoPlay: Boolean) {
-        if (track == null) {
-            runCatching { mediaPlayer.reset() }
-            loadedTrackId = null
-            durationMs = 0
-            currentPositionMs = 0
-            isPlaying = false
-            return
-        }
-        if (loadedTrackId == track.id && durationMs > 0) {
-            runCatching {
-                if (autoPlay && !mediaPlayer.isPlaying) {
-                    mediaPlayer.start()
-                    isPlaying = true
-                } else if (!autoPlay && mediaPlayer.isPlaying) {
-                    mediaPlayer.pause()
-                    isPlaying = false
-                }
-            }
-            return
-        }
-        runCatching {
-            mediaPlayer.reset()
-            mediaPlayer.setDataSource(context, track.contentUri)
-            mediaPlayer.prepare()
-            loadedTrackId = track.id
-            durationMs = mediaPlayer.duration.coerceAtLeast(track.durationMs.toInt())
-            currentPositionMs = 0
-            mediaPlayer.setOnCompletionListener {
-                val list = latestVisibleTracks
-                if (list.isEmpty()) {
-                    isPlaying = false
-                    return@setOnCompletionListener
-                }
-                val queuedId = latestPlayNextId
-                val queuedIdx = if (queuedId != null) list.indexOfFirst { it.id == queuedId } else -1
-                if (queuedIdx >= 0) {
-                    playNextTrackId = null
-                    currentTrackIndex = queuedIdx
-                    loadAndOptionallyPlay(list[queuedIdx], autoPlay = true)
-                } else {
-                    val nextIdx = (latestCurrentIdx + 1) % list.size
-                    currentTrackIndex = nextIdx
-                    loadAndOptionallyPlay(list[nextIdx], autoPlay = true)
-                }
-            }
-            if (autoPlay) {
-                mediaPlayer.start()
-                isPlaying = true
-            } else {
-                isPlaying = false
-            }
-        }.onFailure {
-            loadedTrackId = null
-            isPlaying = false
-        }
-    }
-
-    LaunchedEffect(currentTrack?.id) {
-        if (currentTrack?.id != loadedTrackId) {
-            loadAndOptionallyPlay(currentTrack, autoPlay = isPlaying)
-        }
-    }
-
-    fun togglePlayback() {
-        if (currentTrack == null) {
-            isPlaying = !isPlaying
-            return
-        }
-        runCatching {
-            if (isPlaying) {
-                mediaPlayer.pause()
-                isPlaying = false
-            } else {
-                if (mediaPlayer.duration <= 0) {
-                    loadAndOptionallyPlay(currentTrack, autoPlay = true)
-                } else {
-                    mediaPlayer.start()
-                    isPlaying = true
-                }
-            }
-        }.onFailure { isPlaying = false }
-    }
-
-    fun seekBySeconds(deltaSeconds: Float) {
-        if (durationMs <= 0) return
-        val target = (currentPositionMs + (deltaSeconds * 1000f).roundToInt()).coerceIn(0, durationMs)
-        currentPositionMs = target
-        runCatching { mediaPlayer.seekTo(target) }
-    }
-
-    fun seekToMs(targetMs: Int) {
-        if (durationMs <= 0) return
-        val safe = targetMs.coerceIn(0, durationMs)
-        currentPositionMs = safe
-        runCatching { mediaPlayer.seekTo(safe) }
-    }
-
-    fun stepTrack(offset: Int) {
-        val list = latestVisibleTracks
-        if (list.isEmpty()) return
-        if (offset > 0) {
-            val queuedId = latestPlayNextId
-            val queuedIdx = if (queuedId != null) list.indexOfFirst { it.id == queuedId } else -1
-            if (queuedIdx >= 0) {
-                playNextTrackId = null
-                currentTrackIndex = queuedIdx
-                loadAndOptionallyPlay(list[queuedIdx], autoPlay = isPlaying)
-                return
-            }
-        }
-        val nextIdx = (latestCurrentIdx + offset + list.size) % list.size
-        currentTrackIndex = nextIdx
-        loadAndOptionallyPlay(list[nextIdx], autoPlay = isPlaying)
-    }
-
-    fun hideTrack(track: LocalAudioTrack) {
-        // Persist id + URI string fallback ONLY — never delete or touch any file on storage
-        val updated = hiddenTrackKeys + track.id.toString() + track.contentUri.toString()
-        hiddenTrackKeys = updated
-        prefs.edit().putStringSet("hidden_track_ids", updated).apply()
-        if (playNextTrackId == track.id) playNextTrackId = null
-
-        val remaining = allAudioTracks.filter { candidate ->
-            !isTrackHidden(candidate, updated) && (!hideShortClips || candidate.durationMs >= 30_000L)
-        }
-        val wasCurrent = currentTrack?.id == track.id || loadedTrackId == track.id
-        if (wasCurrent) {
-            if (remaining.isEmpty()) {
-                currentTrackIndex = 0
-                loadAndOptionallyPlay(null, autoPlay = false)
-            } else {
-                val safeIdx = currentTrackIndex.coerceIn(0, remaining.lastIndex)
-                currentTrackIndex = safeIdx
-                loadAndOptionallyPlay(remaining[safeIdx], autoPlay = isPlaying)
-            }
-        }
-    }
-
-    fun restoreTrack(track: LocalAudioTrack) {
-        val updated = hiddenTrackKeys - track.id.toString() - track.contentUri.toString()
-        hiddenTrackKeys = updated
-        prefs.edit().putStringSet("hidden_track_ids", updated).apply()
-    }
-
-    fun restoreAllHiddenTracks() {
-        hiddenTrackKeys = emptySet()
-        prefs.edit().putStringSet("hidden_track_ids", emptySet()).apply()
-    }
-
-    // Playback rotation + progress polling (36°/sec = 1 full rotation per 10s)
-    LaunchedEffect(isPlaying, currentTrack?.id) {
-        while (isPlaying) {
-            delay(16L)
-            vinylRotation = (vinylRotation + 0.576f) % 36000f
-            if (currentTrack != null) {
-                runCatching {
-                    if (mediaPlayer.isPlaying) {
-                        currentPositionMs = mediaPlayer.currentPosition
-                    }
-                }
-            }
-        }
-    }
-
-    // Touch Grid dot-matrix background pointer & ripple state
-    var pointerPos by remember { mutableStateOf<Offset?>(null) }
-    var ripples by remember { mutableStateOf(emptyList<DotRipple>()) }
 
     val audioPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        hasAudioPermission = granted
-        if (granted) {
-            // Clear any stale cache and reload Music list immediately after permission grant
-            scanDeviceMusic(clearArtCache = true)
-        }
+        stateHolder.onAudioPermissionResult(granted)
     }
 
     val smsPermLauncher = rememberLauncherForActivityResult(
@@ -578,28 +367,28 @@ private fun QanAppRoot() {
     ) { result ->
         val granted = result[Manifest.permission.RECEIVE_SMS] == true ||
             result[Manifest.permission.READ_SMS] == true
-        smsTrackingEnabled = granted
-        prefs.edit().putBoolean("sms_tracking_enabled", granted).apply()
+        stateHolder.setSmsTrackingEnabled(granted)
     }
 
+    val touchGridState = stateHolder.touchGridState
+
     // Root full-screen Box: edge-to-edge Dot-Matrix behind system bars
+    // Pointer updates mutate TouchGridState ONLY (never trigger screen recomposition)
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.White)
-            .pointerInput(Unit) {
+            .pointerInput(touchGridState) {
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         val change = event.changes.firstOrNull()
                         if (change != null) {
                             if (change.pressed) {
-                                pointerPos = change.position
+                                touchGridState.onPressOrMove(change.position)
                             } else {
-                                val release = change.position
                                 val maxR = hypot(size.width.toDouble(), size.height.toDouble()).toFloat()
-                                ripples = (ripples + DotRipple(release, System.currentTimeMillis(), maxR)).takeLast(4)
-                                pointerPos = null
+                                touchGridState.onRelease(change.position, maxR)
                             }
                         }
                     }
@@ -607,7 +396,7 @@ private fun QanAppRoot() {
             }
     ) {
         // Full-screen edge-to-edge SwiftPieces Dot-Matrix Touch Grid Background
-        DotMatrixTouchGrid(accent = accentColor, pointerPos = pointerPos, ripples = ripples)
+        DotMatrixTouchGrid(accent = prefsState.accentColor, state = touchGridState)
 
         // Foreground active screen with dynamic system-bar & cutout padding
         BoxWithConstraints(
@@ -625,132 +414,124 @@ private fun QanAppRoot() {
                 "home" -> HomeContent(
                     boundedWidth = boundedWidth,
                     availableHeight = availableHeight,
-                    selectedPackages = selectedPackages,
-                    appStars = appStars,
-                    hasUsageAccess = hasUsageAccess,
-                    usageRefreshTick = usageRefreshTick,
-                    monthReceived = monthReceived,
-                    monthSpent = monthSpent,
+                    selectedPackages = prefsState.selectedPackages,
+                    usageState = usageState,
+                    monthReceived = prefsState.monthReceived,
+                    monthSpent = prefsState.monthSpent,
                     currentTrack = currentTrack,
-                    artRefreshTick = artRefreshTick,
+                    snapshot = playbackSnapshot,
+                    artRefreshTick = musicState.artRefreshTick,
                     isPlaying = isPlaying,
-                    currentPositionMs = currentPositionMs,
-                    durationMs = durationMs,
-                    vinylRotation = vinylRotation,
-                    onRotateVinyl = { delta -> vinylRotation += delta },
-                    onTogglePlay = { togglePlayback() },
-                    onPrevTrack = { stepTrack(-1) },
-                    onNextTrack = { stepTrack(1) },
-                    onSeekDelta = { delta -> seekBySeconds(delta) },
-                    onChooseApps = { showAppPicker = true },
+                    onTogglePlay = { stateHolder.togglePlayback() },
+                    onPrevTrack = { stateHolder.stepTrack(-1) },
+                    onNextTrack = { stateHolder.stepTrack(1) },
+                    onSeekDelta = { delta -> stateHolder.seekBySeconds(delta) },
+                    onChooseApps = {
+                        stateHolder.refreshInstalledAppsAsync()
+                        showAppPicker = true
+                    },
                     onOpenScreenTime = {
-                        usageRefreshTick++
                         activeTab = "screentime"
+                        stateHolder.refreshUsageStatsAsync(force = false)
                     },
                     onGrantUsageAccess = { UsageStatsHelper.openUsageAccessSettings(context) },
                     onOpenFinance = { activeTab = "finance" }
                 )
 
                 "screentime" -> ScreenTimeContent(
-                    boundedWidth = boundedWidth,
-                    selectedPackages = selectedPackages,
-                    appStars = appStars,
-                    hasUsageAccess = hasUsageAccess,
-                    usageRefreshTick = usageRefreshTick,
-                    onChooseApps = { showAppPicker = true },
-                    onGrantUsageAccess = { UsageStatsHelper.openUsageAccessSettings(context) }
+                    selectedPackages = prefsState.selectedPackages,
+                    appStars = prefsState.appStars,
+                    usageState = usageState,
+                    onChooseApps = {
+                        stateHolder.refreshInstalledAppsAsync()
+                        showAppPicker = true
+                    },
+                    onGrantUsageAccess = { UsageStatsHelper.openUsageAccessSettings(context) },
+                    onRefreshBackground = { stateHolder.refreshUsageStatsAsync(force = true) }
                 )
 
                 "calendar" -> CalendarContent(
-                    boundedWidth = boundedWidth,
-                    ringtones = ringtones
+                    accentColor = prefsState.accentColor,
+                    ringtones = prefsState.ringtones,
+                    entries = calendarEntries,
+                    onAddEvent = { dateKey, title ->
+                        stateHolder.addCalendarEvent(dateKey, title)
+                    },
+                    onAddAlarm = { dateKey, title, hour, minute, tone ->
+                        stateHolder.addCalendarAlarm(dateKey, title, hour, minute, tone)
+                    },
+                    onRescheduleEntry = { entryId, targetDateKey ->
+                        stateHolder.rescheduleCalendarEntry(entryId, targetDateKey)
+                    },
+                    onDeleteEntry = { entryId ->
+                        stateHolder.deleteCalendarEntry(entryId)
+                    }
                 )
 
                 "finance" -> FinanceContent(
-                    boundedWidth = boundedWidth,
-                    monthReceived = monthReceived,
-                    monthSpent = monthSpent,
-                    smsTrackingEnabled = smsTrackingEnabled,
-                    onUpdateTotals = { recv, spent ->
-                        monthReceived = recv
-                        monthSpent = spent
-                        prefs.edit()
-                            .putFloat("month_received", recv)
-                            .putFloat("month_spent", spent)
-                            .apply()
-                    },
+                    monthReceived = prefsState.monthReceived,
+                    monthSpent = prefsState.monthSpent,
+                    smsTrackingEnabled = prefsState.smsTrackingEnabled,
+                    onUpdateTotals = { recv, spent -> stateHolder.updateFinanceTotals(recv, spent) },
                     onBack = { activeTab = "home" }
                 )
 
                 "music" -> MusicPlayerContent(
-                    boundedWidth = boundedWidth,
-                    accentColor = accentColor,
-                    hasAudioPermission = hasAudioPermission,
-                    tracks = visibleTracks,
-                    hiddenCount = manuallyHiddenTracks.size,
-                    favoriteTrackIds = favoriteTrackIds,
-                    playlistTrackIds = playlistTrackIds,
-                    playNextTrackId = playNextTrackId,
-                    artRefreshTick = artRefreshTick,
-                    currentTrackIndex = currentTrackIndex,
+                    accentColor = prefsState.accentColor,
+                    hasAudioPermission = musicState.hasAudioPermission,
+                    isScanning = musicState.isScanning,
+                    tracks = musicState.visibleTracks,
+                    hiddenCount = musicState.manuallyHiddenTracks.size,
+                    sortOption = prefsState.musicSortOption,
+                    favoriteTrackIds = prefsState.favoriteTrackIds,
+                    playlistTrackIds = prefsState.playlistTrackIds,
+                    playNextQueue = playNextQueue,
+                    artRefreshTick = musicState.artRefreshTick,
+                    currentTrack = currentTrack,
+                    snapshot = playbackSnapshot,
+                    lastPlayedTrackId = lastPlayedTrackId,
                     isPlaying = isPlaying,
-                    currentPositionMs = currentPositionMs,
-                    durationMs = durationMs,
+                    positionMsFlow = stateHolder.positionMs,
+                    durationMsFlow = stateHolder.durationMs,
+                    onChangeSort = { option -> stateHolder.setMusicSortOption(option) },
                     onRequestPermissionAndScan = {
-                        if (hasAudioPermission) scanDeviceMusic(clearArtCache = true)
-                        else audioPermLauncher.launch(audioPermission)
+                        if (musicState.hasAudioPermission) {
+                            stateHolder.scanMusicIfNeeded(forceRescan = true)
+                        } else {
+                            audioPermLauncher.launch(stateHolder.audioPermission)
+                        }
                     },
-                    onSelectTrack = { idx ->
-                        currentTrackIndex = idx
-                        loadAndOptionallyPlay(visibleTracks.getOrNull(idx), autoPlay = true)
-                    },
-                    onTogglePlay = { togglePlayback() },
-                    onPrev = { stepTrack(-1) },
-                    onNext = { stepTrack(1) },
-                    onSeekToMs = { seekToMs(it) },
-                    onPlayNext = { track -> playNextTrackId = track.id },
-                    onTogglePlaylist = { track ->
-                        val key = track.id.toString()
-                        val updated = if (key in playlistTrackIds) playlistTrackIds - key else playlistTrackIds + key
-                        playlistTrackIds = updated
-                        prefs.edit().putStringSet("playlist_track_ids", updated).apply()
-                    },
-                    onToggleFavorite = { track ->
-                        val key = track.id.toString()
-                        val updated = if (key in favoriteTrackIds) favoriteTrackIds - key else favoriteTrackIds + key
-                        favoriteTrackIds = updated
-                        prefs.edit().putStringSet("favorite_track_ids", updated).apply()
-                    },
-                    onHideTrack = { track -> hideTrack(track) },
-                    onSaveAsRingtone = { title ->
-                        val updated = (ringtones + title).distinct()
-                        ringtones = updated
-                        prefs.edit().putStringSet("saved_ringtones", updated.toSet()).apply()
-                    },
+                    onSelectTrack = { track -> stateHolder.selectTrack(track, autoPlay = true) },
+                    onTogglePlay = { stateHolder.togglePlayback() },
+                    onPrev = { stateHolder.stepTrack(-1) },
+                    onNext = { stateHolder.stepTrack(1) },
+                    onSeekToMs = { stateHolder.seekToMs(it) },
+                    onPlayNext = { track -> stateHolder.queuePlayNext(track) },
+                    onTogglePlaylist = { track -> stateHolder.togglePlaylistTrack(track) },
+                    onToggleFavorite = { track -> stateHolder.toggleFavoriteTrack(track) },
+                    onHideTrack = { track -> stateHolder.hideTrack(track) },
+                    onSaveAsRingtone = { title -> stateHolder.addRingtone(title) },
                     onManageHiddenTracks = { activeTab = "settings" }
                 )
 
                 "settings" -> SettingsContent(
-                    boundedWidth = boundedWidth,
-                    accentColor = accentColor,
-                    selectedAppCount = selectedPackages.size,
-                    hasUsageAccess = hasUsageAccess,
-                    smsTrackingEnabled = smsTrackingEnabled,
-                    ringtones = ringtones,
-                    hideShortClips = hideShortClips,
-                    hiddenTracks = manuallyHiddenTracks,
-                    hiddenKeyCount = hiddenTrackKeys.size,
-                    onToggleHideShortClips = { enabled ->
-                        hideShortClips = enabled
-                        prefs.edit().putBoolean("hide_short_clips", enabled).apply()
+                    accentColor = prefsState.accentColor,
+                    selectedAppCount = prefsState.selectedPackages.size,
+                    hasUsageAccess = usageState.hasUsageAccess,
+                    smsTrackingEnabled = prefsState.smsTrackingEnabled,
+                    ringtones = prefsState.ringtones,
+                    hideShortClips = prefsState.hideShortClips,
+                    shortClipFilteredCount = musicState.shortClipFilteredCount,
+                    hiddenTracks = musicState.manuallyHiddenTracks,
+                    hiddenKeyCount = prefsState.hiddenTrackKeys.size,
+                    onToggleHideShortClips = { stateHolder.toggleHideShortClips(it) },
+                    onRestoreTrack = { stateHolder.restoreTrack(it) },
+                    onRestoreAllHiddenTracks = { stateHolder.restoreAllHiddenTracks() },
+                    onChangeAccent = { stateHolder.setAccentColor(it) },
+                    onChooseApps = {
+                        stateHolder.refreshInstalledAppsAsync()
+                        showAppPicker = true
                     },
-                    onRestoreTrack = { track -> restoreTrack(track) },
-                    onRestoreAllHiddenTracks = { restoreAllHiddenTracks() },
-                    onChangeAccent = { color ->
-                        accentColor = color
-                        prefs.edit().putInt("accent_color", color.toArgb()).apply()
-                    },
-                    onChooseApps = { showAppPicker = true },
                     onOpenUsageAccess = { UsageStatsHelper.openUsageAccessSettings(context) },
                     onToggleSms = { enable ->
                         if (enable) {
@@ -758,25 +539,12 @@ private fun QanAppRoot() {
                                 arrayOf(Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS)
                             )
                         } else {
-                            smsTrackingEnabled = false
-                            prefs.edit().putBoolean("sms_tracking_enabled", false).apply()
+                            stateHolder.setSmsTrackingEnabled(false)
                         }
                     },
-                    onAddRingtone = { name ->
-                        val updated = (ringtones + name).distinct()
-                        ringtones = updated
-                        prefs.edit().putStringSet("saved_ringtones", updated.toSet()).apply()
-                    },
-                    onRenameRingtone = { oldName, newName ->
-                        val updated = ringtones.map { if (it == oldName) newName else it }.distinct()
-                        ringtones = updated
-                        prefs.edit().putStringSet("saved_ringtones", updated.toSet()).apply()
-                    },
-                    onDeleteRingtone = { name ->
-                        val updated = ringtones.filterNot { it == name }
-                        ringtones = updated
-                        prefs.edit().putStringSet("saved_ringtones", updated.toSet()).apply()
-                    },
+                    onAddRingtone = { stateHolder.addRingtone(it) },
+                    onRenameRingtone = { oldName, newName -> stateHolder.renameRingtone(oldName, newName) },
+                    onDeleteRingtone = { stateHolder.deleteRingtone(it) },
                     onPreviewRingtone = {
                         runCatching {
                             val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
@@ -787,37 +555,39 @@ private fun QanAppRoot() {
             }
         }
 
-        // Full-screen root overlay for Floating Bottom Nav + Fan Stack Menu (NEVER clipped)
+        // Full-screen root overlay for Floating Bottom Nav + Fan Stack Menu
         FanStackOverlay(
             activeTab = activeTab,
-            accentColor = accentColor,
+            accentColor = prefsState.accentColor,
             expanded = fanExpanded,
             onToggleExpanded = { fanExpanded = !fanExpanded },
             onDismiss = { fanExpanded = false },
             onNavigate = { route ->
+                // Dismiss Fan Stack IMMEDIATELY before changing route so pills never linger over Music
                 fanExpanded = false
-                if (route == "home" || route == "screentime") usageRefreshTick++
+                if (route == "home" || route == "screentime") {
+                    stateHolder.refreshUsageStatsAsync(force = false)
+                }
+                if (route == "music" && musicState.hasAudioPermission && !musicState.hasScannedOnce) {
+                    stateHolder.scanMusicIfNeeded(forceRescan = false)
+                }
                 activeTab = route
             }
         )
 
-        // Searchable All-Apps Selector Modal with 1-3 Stars
+        // Searchable All-Apps Selector Modal with 1-3 Stars (uses cached installed apps from IO)
         if (showAppPicker) {
             AppSelectorDialog(
-                selectedPackages = selectedPackages,
-                appStars = appStars,
+                installedApps = usageState.installedApps,
+                isLoading = usageState.isLoadingApps,
+                selectedPackages = prefsState.selectedPackages,
+                appStars = prefsState.appStars,
                 onUpdate = { nextSelected, nextStars ->
-                    selectedPackages = nextSelected
-                    appStars = nextStars
-                    usageRefreshTick++
-                    prefs.edit()
-                        .putStringSet("selected_packages", nextSelected)
-                        .putString("app_stars", saveAppStarsMap(nextStars))
-                        .apply()
+                    stateHolder.updateSelectedApps(nextSelected, nextStars)
                 },
                 onDismiss = {
-                    usageRefreshTick++
                     showAppPicker = false
+                    stateHolder.refreshUsageStatsAsync(force = true)
                 }
             )
         }
@@ -829,18 +599,13 @@ private fun HomeContent(
     boundedWidth: Dp,
     availableHeight: Dp,
     selectedPackages: Set<String>,
-    appStars: Map<String, Int>,
-    hasUsageAccess: Boolean,
-    usageRefreshTick: Int,
+    usageState: UsageCacheState,
     monthReceived: Float,
     monthSpent: Float,
     currentTrack: LocalAudioTrack?,
+    snapshot: PlaybackSnapshot,
     artRefreshTick: Int,
     isPlaying: Boolean,
-    currentPositionMs: Int,
-    durationMs: Int,
-    vinylRotation: Float,
-    onRotateVinyl: (Float) -> Unit,
     onTogglePlay: () -> Unit,
     onPrevTrack: () -> Unit,
     onNextTrack: () -> Unit,
@@ -850,33 +615,10 @@ private fun HomeContent(
     onGrantUsageAccess: () -> Unit,
     onOpenFinance: () -> Unit
 ) {
-    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-
-    // Cached labels so Ring Breakdown displays readable app names (Instagram, YouTube, etc.)
-    val appLabels = remember(usageRefreshTick) {
-        UsageStatsHelper.getInstalledApps(context).associate { it.packageName to it.label }
-    }
-
-    // Only query real UsageStatsManager data when apps are selected AND Usage Access is granted
-    val targetPackages = remember(selectedPackages, appStars) {
-        val starred = appStars.filter { it.value > 0 && it.key in selectedPackages }.keys
-        if (starred.isNotEmpty()) starred else selectedPackages
-    }
-    val dailyMinutes = remember(targetPackages, hasUsageAccess, usageRefreshTick) {
-        if (targetPackages.isNotEmpty() && hasUsageAccess) {
-            UsageStatsHelper.getStarredAppsHeatmapMinutes(context, targetPackages, 140)
-        } else {
-            emptyList()
-        }
-    }
-    val todayUsageMap = remember(selectedPackages, hasUsageAccess, usageRefreshTick) {
-        if (selectedPackages.isNotEmpty() && hasUsageAccess) {
-            UsageStatsHelper.getTodayAppUsageMinutes(context, selectedPackages)
-        } else {
-            emptyMap()
-        }
-    }
+    val dailyMinutes = usageState.heatmapDailyMinutes
+    val todayUsageMap = usageState.todayUsageMap
+    val appLabels = usageState.appLabels
 
     // True top half-circle vinyl disc sizing (250–300dp target on phone, capped cleanly on tablets)
     val contentHorizontalPadding = 20.dp
@@ -895,7 +637,7 @@ private fun HomeContent(
             .padding(top = 24.dp, bottom = 78.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Row 1 — Activity Heatmap (strict empty state, zero fake data)
+        // Row 1 — Activity Heatmap (strict empty state, fixed weekday labels, fixed streak math)
         when {
             selectedPackages.isEmpty() -> {
                 Column(
@@ -923,7 +665,7 @@ private fun HomeContent(
                 }
             }
 
-            !hasUsageAccess -> {
+            !usageState.hasUsageAccess -> {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -981,7 +723,7 @@ private fun HomeContent(
                                 Text("• Current streak", fontSize = 11.sp, color = Color(0xFF525252))
                             }
                             Text(
-                                "${streaks.currentStreak} days",
+                                "${streaks.currentStreak} ${if (streaks.currentStreak == 1) "day" else "days"}",
                                 fontSize = 28.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFF171717)
@@ -1033,37 +775,73 @@ private fun HomeContent(
                         }
                     }
 
-                    // 7-row rounded square tile grid
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            listOf("Mon", "", "Wed", "", "Fri", "", "").forEach { day ->
-                                Text(day, fontSize = 9.sp, color = Color(0xFFA3A3A3), modifier = Modifier.height(12.dp))
+                    // 7-row rounded square tile grid with fixed 30dp weekday label column matched to tile height
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val labelWidth = 30.dp
+                        val labelGap = 6.dp
+                        val tileGap = 3.dp
+                        val cols = 20
+                        val gridWidth = (maxWidth - labelWidth - labelGap).coerceAtLeast(140.dp)
+                        val tileSize = ((gridWidth - tileGap * (cols - 1)) / cols).coerceAtLeast(6.dp)
+                        val rowLabels = listOf("Mon", "", "Wed", "", "Fri", "", "")
+
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                            Column(
+                                modifier = Modifier.width(labelWidth),
+                                verticalArrangement = Arrangement.spacedBy(tileGap)
+                            ) {
+                                rowLabels.forEach { day ->
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(tileSize),
+                                        contentAlignment = Alignment.CenterEnd
+                                    ) {
+                                        if (day.isNotEmpty()) {
+                                            Text(
+                                                text = day,
+                                                fontSize = 9.sp,
+                                                lineHeight = 10.sp,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                color = Color(0xFF737373)
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.weight(1f)) {
-                            for (c in 0 until 20) {
-                                Column(verticalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.weight(1f)) {
-                                    for (r in 0 until 7) {
-                                        val idx = c * 7 + r
-                                        val isSelectedTile = activeTile == idx
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .aspectRatio(1f)
-                                                .clip(RoundedCornerShape(3.dp))
-                                                .background(heatmapColor(dailyMinutes.getOrElse(idx) { 0 }))
-                                                .then(
-                                                    if (isSelectedTile) {
-                                                        Modifier.border(1.5.dp, Color(0xFF171717), RoundedCornerShape(3.dp))
-                                                    } else {
-                                                        Modifier
+                            Spacer(Modifier.width(labelGap))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(tileGap),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                for (c in 0 until cols) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(tileGap),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        for (r in 0 until 7) {
+                                            val idx = c * 7 + r
+                                            val isSelectedTile = activeTile == idx
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(tileSize)
+                                                    .clip(RoundedCornerShape(3.dp))
+                                                    .background(heatmapColor(dailyMinutes.getOrElse(idx) { 0 }))
+                                                    .then(
+                                                        if (isSelectedTile) {
+                                                            Modifier.border(1.5.dp, Color(0xFF171717), RoundedCornerShape(3.dp))
+                                                        } else {
+                                                            Modifier
+                                                        }
+                                                    )
+                                                    .clickable {
+                                                        activeTile = idx
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     }
-                                                )
-                                                .clickable {
-                                                    activeTile = idx
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                }
-                                        )
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1163,14 +941,15 @@ private fun HomeContent(
             }
         }
 
-        // Row 3 — True Top Half-Circle Interactive Vinyl Disc Player (no stray line, unclipped semicircle)
+        // Row 3 — True Top Half-Circle Interactive Vinyl Disc Player
+        // Local frame-clock rotation stays strictly inside graphicsLayer so Home never recomposes
         HalfCircleVinylRow(
             discDiameter = discDiameter,
             currentTrack = currentTrack,
+            fallbackTrackId = snapshot.trackId,
+            fallbackTitle = snapshot.title,
             artRefreshTick = artRefreshTick,
             isPlaying = isPlaying,
-            vinylRotation = vinylRotation,
-            onRotateVinyl = onRotateVinyl,
             onTogglePlay = onTogglePlay,
             onPrev = onPrevTrack,
             onNext = onNextTrack,
@@ -1253,7 +1032,7 @@ private fun RingBreakdownChart(
         val cx = size.width / 2f
         val cy = size.height / 2f
         var deg = Math.toDegrees(atan2((pos.y - cy).toDouble(), (pos.x - cx).toDouble())).toFloat()
-        deg = (deg + 90f + 360f) % 360f // 0° at top, clockwise
+        deg = (deg + 90f + 360f) % 360f
         var acc = 0f
         slices.forEachIndexed { idx, s ->
             val sweep = (s.minutes.toFloat() / totalMinutes.toFloat()) * 360f
@@ -1349,7 +1128,6 @@ private fun RingBreakdownChart(
             }
         }
 
-        // Center hole readout (active scrubbed slice OR total duration + app count)
         val activeSlice = slices.getOrNull(activeSliceIdx)
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             if (activeSlice != null) {
@@ -1387,10 +1165,10 @@ private fun RingBreakdownChart(
 private fun HalfCircleVinylRow(
     discDiameter: Dp,
     currentTrack: LocalAudioTrack?,
+    fallbackTrackId: Long,
+    fallbackTitle: String,
     artRefreshTick: Int,
     isPlaying: Boolean,
-    vinylRotation: Float,
-    onRotateVinyl: (Float) -> Unit,
     onTogglePlay: () -> Unit,
     onPrev: () -> Unit,
     onNext: () -> Unit,
@@ -1402,16 +1180,36 @@ private fun HalfCircleVinylRow(
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubDeltaSec by remember { mutableFloatStateOf(0f) }
     var shimmerTrigger by remember { mutableIntStateOf(0) }
-    val shimmerOffset = remember { Animatable(-1f) }
+    val shimmerOffset = remember { Animatable(-1.5f) }
+
+    // Rotation state read strictly inside Modifier.graphicsLayer { ... } so Home never recomposes
+    val vinylRotation = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(isPlaying) {
+        if (!isPlaying) return@LaunchedEffect
+        var prevNanos = 0L
+        while (true) {
+            withFrameNanos { frameNanos ->
+                if (prevNanos != 0L) {
+                    val dtSec = ((frameNanos - prevNanos) / 1_000_000_000f).coerceIn(0f, 0.1f)
+                    vinylRotation.floatValue = (vinylRotation.floatValue + dtSec * 36f) % 36000f
+                }
+                prevNanos = frameNanos
+            }
+        }
+    }
+
+    // Throttled artwork loader (80ms delay + negative-miss skip + Semaphore(2))
+    val activeArtId = currentTrack?.id ?: fallbackTrackId
     val centerArt by produceState<ImageBitmap?>(
-        initialValue = currentTrack?.let { AlbumArtLoader.getCached(it.id) },
-        key1 = currentTrack?.id,
+        initialValue = if (activeArtId > 0L) AlbumArtLoader.getCached(activeArtId) else null,
+        key1 = activeArtId,
         key2 = artRefreshTick
     ) {
         val track = currentTrack
         if (track == null) {
-            value = null
-        } else if (value == null) {
+            value = if (fallbackTrackId > 0L) AlbumArtLoader.getCached(fallbackTrackId) else null
+        } else if (value == null && !AlbumArtLoader.isKnownMissing(track.id)) {
+            delay(80L)
             value = AlbumArtLoader.load(context, track)
         }
     }
@@ -1428,7 +1226,6 @@ private fun HalfCircleVinylRow(
             .fillMaxWidth()
             .height(discRadius + 16.dp)
     ) {
-        // Fleeting scrub feedback pill shown only while actively rotating the disc
         if (isScrubbing && abs(scrubDeltaSec) >= 0.05f) {
             Box(
                 modifier = Modifier
@@ -1448,7 +1245,6 @@ private fun HalfCircleVinylRow(
             }
         }
 
-        // Far-left Previous button (icon only, aligned near lower half of semicircle)
         IconButton(
             onClick = onPrev,
             modifier = Modifier
@@ -1464,7 +1260,6 @@ private fun HalfCircleVinylRow(
             SkipIcon(forward = false, color = Color(0xFF171717), modifier = Modifier.size(18.dp))
         }
 
-        // Far-right Next button (icon only, aligned near lower half of semicircle)
         IconButton(
             onClick = onNext,
             modifier = Modifier
@@ -1480,7 +1275,7 @@ private fun HalfCircleVinylRow(
             SkipIcon(forward = true, color = Color(0xFF171717), modifier = Modifier.size(18.dp))
         }
 
-        // Exact top 50% semicircle box: unbounded child prevents Compose from squashing height!
+        // Exact top 50% semicircle box: unbounded child prevents Compose from squashing height
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -1521,17 +1316,16 @@ private fun HalfCircleVinylRow(
                                 if (delta > 180f) delta -= 360f
                                 if (delta <= -180f) delta += 360f
                                 lastAngle = next
-                                val seekDelta = (delta / 360f) * 10f // 360° = 10s
+                                val seekDelta = (delta / 360f) * 10f
                                 scrubDeltaSec += seekDelta
-                                onRotateVinyl(delta)
+                                vinylRotation.floatValue = (vinylRotation.floatValue + delta) % 36000f
                                 onSeekDelta(seekDelta)
                             }
                         )
                     }
-                    .graphicsLayer { rotationZ = vinylRotation }
+                    .graphicsLayer { rotationZ = vinylRotation.floatValue }
                     .clip(CircleShape)
             ) {
-                // Full circular vinyl record image filling exact discDiameter x discDiameter
                 Image(
                     painter = painterResource(id = R.drawable.vinyl_disc),
                     contentDescription = if (isPlaying) "Pause vinyl" else "Play vinyl",
@@ -1539,7 +1333,6 @@ private fun HalfCircleVinylRow(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Circular center album-art cover (real song cover art or music-note placeholder)
                 Box(
                     modifier = Modifier
                         .align(Alignment.Center)
@@ -1553,7 +1346,7 @@ private fun HalfCircleVinylRow(
                     if (bitmap != null) {
                         Image(
                             bitmap = bitmap,
-                            contentDescription = currentTrack?.title ?: "Album art",
+                            contentDescription = currentTrack?.title ?: fallbackTitle.ifBlank { "Album art" },
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
@@ -1566,7 +1359,6 @@ private fun HalfCircleVinylRow(
                                 .size(discDiameter * 0.095f)
                         )
                     }
-                    // Center spindle hole at exact equator
                     Box(
                         modifier = Modifier
                             .size(discDiameter * 0.036f)
@@ -1576,10 +1368,11 @@ private fun HalfCircleVinylRow(
                     )
                 }
 
-                // Linear gradient shimmer feedback triggered on play/pause tap
-                if (shimmerOffset.value in -0.95f..1.95f) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val startX = size.width * shimmerOffset.value
+                // Draw-phase-only shimmer Canvas so tap shimmer never recomposes Home
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val offsetVal = shimmerOffset.value
+                    if (offsetVal in -0.95f..1.95f) {
+                        val startX = size.width * offsetVal
                         val bandW = size.width * 0.42f
                         drawRect(
                             brush = Brush.linearGradient(
@@ -1610,12 +1403,16 @@ private fun FanStackOverlay(
 ) {
     val expandProgress by animateFloatAsState(
         targetValue = if (expanded) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = if (expanded) {
+            spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow)
+        } else {
+            tween(durationMillis = 1)
+        },
         label = "fanExpand"
     )
     val toggleRotation by animateFloatAsState(
         targetValue = if (expanded) 45f else 0f,
-        animationSpec = tween(durationMillis = 200),
+        animationSpec = tween(durationMillis = 160),
         label = "fanRotate"
     )
     val density = LocalDensity.current
@@ -1625,7 +1422,6 @@ private fun FanStackOverlay(
             .fillMaxSize()
             .zIndex(10f)
     ) {
-        // Subtle dismiss-on-outside-tap backdrop so menu never gets stuck open
         if (expanded) {
             Box(
                 modifier = Modifier
@@ -1639,7 +1435,6 @@ private fun FanStackOverlay(
             )
         }
 
-        // Floating Bottom Navigation + Expanded Music & Settings Fan Stack
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -1647,17 +1442,18 @@ private fun FanStackOverlay(
                 .displayCutoutPadding()
                 .padding(bottom = 16.dp, start = 20.dp, end = 20.dp)
         ) {
-            // Expanded Music & Settings pills anchored outside the 4-button Row so nav never shifts
-            if (expandProgress > 0.01f) {
-                val musicY = with(density) { (-66.dp * expandProgress).roundToPx() }
-                val settingsY = with(density) { (-118.dp * expandProgress).roundToPx() }
+            // Only mount floating pills while expanded — prevents ghost pills lingering over Music!
+            if (expanded) {
+                val p = expandProgress.coerceIn(0f, 1f)
+                val musicY = with(density) { (-66.dp * p).roundToPx() }
+                val settingsY = with(density) { (-118.dp * p).roundToPx() }
 
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .offset { IntOffset(x = 0, y = musicY) }
-                        .alpha(expandProgress)
-                        .scale(0.75f + 0.25f * expandProgress)
+                        .alpha(p)
+                        .scale(0.82f + 0.18f * p)
                         .shadow(8.dp, RoundedCornerShape(99.dp))
                         .clip(RoundedCornerShape(99.dp))
                         .background(if (activeTab == "music") accentColor else Color.White)
@@ -1684,8 +1480,8 @@ private fun FanStackOverlay(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .offset { IntOffset(x = 0, y = settingsY) }
-                        .alpha(expandProgress)
-                        .scale(0.75f + 0.25f * expandProgress)
+                        .alpha(p)
+                        .scale(0.82f + 0.18f * p)
                         .shadow(8.dp, RoundedCornerShape(99.dp))
                         .clip(RoundedCornerShape(99.dp))
                         .background(if (activeTab == "settings") accentColor else Color.White)
@@ -1744,7 +1540,6 @@ private fun FanStackOverlay(
                     Icon(Icons.Default.DateRange, contentDescription = "Calendar", tint = tint, modifier = Modifier.size(19.dp))
                 }
 
-                // 4th trigger button (+ rotates to ×, red ↔ black)
                 IconButton(
                     onClick = onToggleExpanded,
                     modifier = Modifier
@@ -1790,13 +1585,13 @@ private fun NavCircleButton(
 
 @Composable
 private fun AppSelectorDialog(
+    installedApps: List<InstalledAppInfo>,
+    isLoading: Boolean,
     selectedPackages: Set<String>,
     appStars: Map<String, Int>,
     onUpdate: (Set<String>, Map<String, Int>) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val context = LocalContext.current
-    val installedApps = remember { UsageStatsHelper.getInstalledApps(context) }
     var query by remember { mutableStateOf("") }
 
     val filtered = remember(installedApps, query, selectedPackages, appStars) {
@@ -1807,7 +1602,7 @@ private fun AppSelectorDialog(
                     it.packageName.contains(query, ignoreCase = true)
             }
             .sortedWith(
-                compareByDescending<com.qan.app.system.InstalledAppInfo> { appStars[it.packageName] ?: 0 }
+                compareByDescending<InstalledAppInfo> { appStars[it.packageName] ?: 0 }
                     .thenByDescending { it.packageName in selectedPackages }
                     .thenBy { it.label.lowercase() }
             )
@@ -1827,7 +1622,14 @@ private fun AppSelectorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                if (filtered.isEmpty()) {
+                if (isLoading && installedApps.isEmpty()) {
+                    Text(
+                        "Loading installed apps...",
+                        fontSize = 13.sp,
+                        color = Color(0xFF737373),
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else if (filtered.isEmpty()) {
                     Text(
                         "No apps match \"$query\".",
                         fontSize = 13.sp,
@@ -1928,6 +1730,12 @@ private fun AppSelectorDialog(
     )
 }
 
+/**
+ * Throttled artwork loader per visible row:
+ * - Immediate cache hit (zero delay)
+ * - Immediate negative-miss short-circuit (zero re-decode churn on reel rips)
+ * - 80ms delay before Semaphore(2)-guarded disk I/O so fast scrolling cancels unneeded work
+ */
 @Composable
 private fun TrackArtwork(
     track: LocalAudioTrack?,
@@ -1943,7 +1751,8 @@ private fun TrackArtwork(
     ) {
         if (track == null) {
             value = null
-        } else if (value == null) {
+        } else if (value == null && !AlbumArtLoader.isKnownMissing(track.id)) {
+            delay(80L)
             value = AlbumArtLoader.load(context, track)
         }
     }
@@ -1966,27 +1775,76 @@ private fun TrackArtwork(
     }
 }
 
+/** Isolated progress slider + time readout collecting StateFlow so only this tiny subtree updates. */
+@Composable
+private fun PlaybackProgressSection(
+    accentColor: Color,
+    positionMsFlow: StateFlow<Long>,
+    durationMsFlow: StateFlow<Long>,
+    isPlaying: Boolean,
+    isRestoredFromStorage: Boolean,
+    onSeekToMs: (Long) -> Unit
+) {
+    val posMs by positionMsFlow.collectAsState()
+    val durMs by durationMsFlow.collectAsState()
+    val safeDur = durMs.coerceAtLeast(0L)
+    val clampedPos = if (safeDur > 0L) posMs.coerceIn(0L, safeDur) else 0L
+
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (!isPlaying && (isRestoredFromStorage || clampedPos > 0L) && safeDur > 0L) {
+            Text(
+                text = if (clampedPos > 0L) {
+                    "Last listened · ${formatDurationMs(clampedPos)} / ${formatDurationMs(safeDur)}"
+                } else {
+                    "Last listened"
+                },
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = accentColor
+            )
+        }
+        Slider(
+            value = if (safeDur > 0L) clampedPos.toFloat() else 0f,
+            onValueChange = { onSeekToMs(it.toLong()) },
+            valueRange = 0f..(safeDur.coerceAtLeast(1L).toFloat()),
+            colors = SliderDefaults.colors(
+                thumbColor = accentColor,
+                activeTrackColor = accentColor,
+                inactiveTrackColor = Color(0xFFE5E5E5)
+            )
+        )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(formatDurationMs(clampedPos), fontSize = 11.sp, color = Color(0xFF737373))
+            Text(formatDurationMs(safeDur), fontSize = 11.sp, color = Color(0xFF737373))
+        }
+    }
+}
+
 @Composable
 private fun MusicPlayerContent(
-    boundedWidth: Dp,
     accentColor: Color,
     hasAudioPermission: Boolean,
+    isScanning: Boolean,
     tracks: List<LocalAudioTrack>,
     hiddenCount: Int,
+    sortOption: MusicSortOption,
     favoriteTrackIds: Set<String>,
     playlistTrackIds: Set<String>,
-    playNextTrackId: Long?,
+    playNextQueue: List<Long>,
     artRefreshTick: Int,
-    currentTrackIndex: Int,
+    currentTrack: LocalAudioTrack?,
+    snapshot: PlaybackSnapshot,
+    lastPlayedTrackId: Long,
     isPlaying: Boolean,
-    currentPositionMs: Int,
-    durationMs: Int,
+    positionMsFlow: StateFlow<Long>,
+    durationMsFlow: StateFlow<Long>,
+    onChangeSort: (MusicSortOption) -> Unit,
     onRequestPermissionAndScan: () -> Unit,
-    onSelectTrack: (Int) -> Unit,
+    onSelectTrack: (LocalAudioTrack) -> Unit,
     onTogglePlay: () -> Unit,
     onPrev: () -> Unit,
     onNext: () -> Unit,
-    onSeekToMs: (Int) -> Unit,
+    onSeekToMs: (Long) -> Unit,
     onPlayNext: (LocalAudioTrack) -> Unit,
     onTogglePlaylist: (LocalAudioTrack) -> Unit,
     onToggleFavorite: (LocalAudioTrack) -> Unit,
@@ -1994,157 +1852,298 @@ private fun MusicPlayerContent(
     onSaveAsRingtone: (String) -> Unit,
     onManageHiddenTracks: () -> Unit
 ) {
-    val activeTrack = tracks.getOrNull(currentTrackIndex)
-    Column(
+    val activeTitle = currentTrack?.title ?: snapshot.title.ifBlank { "No songs found" }
+    val activeArtist = currentTrack?.artist ?: snapshot.artist.ifBlank { "Add music files to your device" }
+    val queuedSet = remember(playNextQueue) { playNextQueue.toSet() }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (sortMenuExpanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 180),
+        label = "sortChevron"
+    )
+
+    LazyColumn(
         modifier = Modifier
             .widthIn(max = 560.dp)
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
-            .padding(top = 24.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .fillMaxSize(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 96.dp)
     ) {
-        Text("Music", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color(0xFF171717))
+        item(key = "music_header", contentType = "header") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Music", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color(0xFF171717))
+                if (hasAudioPermission) {
+                    TextButton(onClick = onRequestPermissionAndScan) {
+                        Text(
+                            if (isScanning) "Scanning..." else "Rescan",
+                            fontSize = 12.sp,
+                            color = Color(0xFF525252),
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
 
         if (!hasAudioPermission) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Color(0xF5FFFFFF))
-                    .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(20.dp))
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text("Scan local music", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF171717))
-                Text(
-                    "Allow audio access to play songs from your device.",
-                    fontSize = 12.sp,
-                    color = Color(0xFF737373)
-                )
-                Button(
-                    onClick = onRequestPermissionAndScan,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF171717))
-                ) {
-                    Text("Allow & Scan", color = Color.White, fontSize = 12.sp)
-                }
-            }
-        } else {
-            // Active Track Card (Now Playing)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(Color(0xF5FFFFFF))
-                    .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(22.dp))
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    TrackArtwork(
-                        track = activeTrack,
-                        artRefreshTick = artRefreshTick,
-                        iconSize = 22.dp,
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            activeTrack?.title ?: "No songs found",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFF171717),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            activeTrack?.artist ?: "Add music files to your device",
-                            fontSize = 12.sp,
-                            color = Color(0xFF737373),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                Slider(
-                    value = if (durationMs > 0) currentPositionMs.toFloat().coerceIn(0f, durationMs.toFloat()) else 0f,
-                    onValueChange = { onSeekToMs(it.roundToInt()) },
-                    valueRange = 0f..(durationMs.coerceAtLeast(1).toFloat()),
-                    colors = SliderDefaults.colors(
-                        thumbColor = accentColor,
-                        activeTrackColor = accentColor,
-                        inactiveTrackColor = Color(0xFFE5E5E5)
-                    )
-                )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(formatDurationSec(currentPositionMs / 1000), fontSize = 11.sp, color = Color(0xFF737373))
-                    Text(formatDurationSec(durationMs / 1000), fontSize = 11.sp, color = Color(0xFF737373))
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = onPrev) {
-                        SkipIcon(forward = false, color = Color(0xFF171717), modifier = Modifier.size(20.dp))
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    IconButton(
-                        onClick = onTogglePlay,
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF171717))
-                    ) {
-                        if (isPlaying) {
-                            PauseIcon(color = Color.White, modifier = Modifier.size(20.dp))
-                        } else {
-                            Icon(Icons.Default.PlayArrow, contentDescription = "Play", tint = Color.White, modifier = Modifier.size(26.dp))
-                        }
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    IconButton(onClick = onNext) {
-                        SkipIcon(forward = true, color = Color(0xFF171717), modifier = Modifier.size(20.dp))
-                    }
-                }
-
-                if (activeTrack != null) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { onSaveAsRingtone(activeTrack.title) }) {
-                            Text("Save as alarm tone", fontSize = 12.sp, color = accentColor, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-            }
-
-            // Track Library with 44.dp rounded album-art thumbnails & expanded 3-dot menu
-            if (tracks.isNotEmpty()) {
+            item(key = "permission_card", contentType = "card") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(20.dp))
                         .background(Color(0xF5FFFFFF))
                         .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(20.dp))
-                        .padding(vertical = 6.dp)
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    tracks.forEachIndexed { idx, track ->
-                        val active = idx == currentTrackIndex
-                        val isFav = track.id.toString() in favoriteTrackIds
-                        val inPlaylist = track.id.toString() in playlistTrackIds
-                        val isQueuedNext = playNextTrackId == track.id
-                        var menuExpanded by remember(track.id) { mutableStateOf(false) }
+                    Text("Scan local music", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF171717))
+                    Text(
+                        "Allow audio access to play songs from your device.",
+                        fontSize = 12.sp,
+                        color = Color(0xFF737373)
+                    )
+                    Button(
+                        onClick = onRequestPermissionAndScan,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF171717))
+                    ) {
+                        Text("Allow & Scan", color = Color.White, fontSize = 12.sp)
+                    }
+                }
+            }
+        } else {
+            item(key = "now_playing_card", contentType = "now_playing") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 14.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Color(0xF5FFFFFF))
+                        .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(22.dp))
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        TrackArtwork(
+                            track = currentTrack,
+                            artRefreshTick = artRefreshTick,
+                            iconSize = 22.dp,
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                activeTitle,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF171717),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                activeArtist,
+                                fontSize = 12.sp,
+                                color = Color(0xFF737373),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
 
+                    PlaybackProgressSection(
+                        accentColor = accentColor,
+                        positionMsFlow = positionMsFlow,
+                        durationMsFlow = durationMsFlow,
+                        isPlaying = isPlaying,
+                        isRestoredFromStorage = snapshot.isRestoredFromStorage,
+                        onSeekToMs = onSeekToMs
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = onPrev) {
+                            SkipIcon(forward = false, color = Color(0xFF171717), modifier = Modifier.size(20.dp))
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        IconButton(
+                            onClick = onTogglePlay,
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF171717))
+                        ) {
+                            if (isPlaying) {
+                                PauseIcon(color = Color.White, modifier = Modifier.size(20.dp))
+                            } else {
+                                Icon(Icons.Default.PlayArrow, contentDescription = "Play", tint = Color.White, modifier = Modifier.size(26.dp))
+                            }
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        IconButton(onClick = onNext) {
+                            SkipIcon(forward = true, color = Color(0xFF171717), modifier = Modifier.size(20.dp))
+                        }
+                    }
+
+                    if (currentTrack != null) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = { onSaveAsRingtone(currentTrack.title) }) {
+                                Text("Save as alarm tone", fontSize = 12.sp, color = accentColor, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Frosted glass pill "Sort by" dropdown floating over the song list (zIndex + Popup DropdownMenu)
+            item(key = "sort_pill", contentType = "sort_pill") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 14.dp)
+                        .zIndex(20f)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                            .shadow(6.dp, RoundedCornerShape(99.dp))
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(Color(0xEFFFFFFF))
+                            .border(1.dp, Color(0xFFE5E7EB), RoundedCornerShape(99.dp))
+                            .clickable { sortMenuExpanded = !sortMenuExpanded }
+                            .padding(horizontal = 18.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                "Sort by:",
+                                fontSize = 12.sp,
+                                color = Color(0xFF737373)
+                            )
+                            Text(
+                                sortOption.label,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF171717)
+                            )
+                        }
+                        ChevronIcon(
+                            direction = ChevronDirection.DOWN,
+                            color = Color(0xFF171717),
+                            modifier = Modifier
+                                .size(16.dp)
+                                .rotate(chevronRotation)
+                        )
+                    }
+
+                    DropdownMenu(
+                        expanded = sortMenuExpanded,
+                        onDismissRequest = { sortMenuExpanded = false },
+                        modifier = Modifier
+                            .widthIn(min = 240.dp)
+                            .background(Color.White)
+                    ) {
+                        MusicSortOption.entries.forEach { option ->
+                            val selected = option == sortOption
+                            DropdownMenuItem(
+                                text = {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            option.label,
+                                            fontSize = 13.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = Color(0xFF171717)
+                                        )
+                                        if (selected) {
+                                            Icon(
+                                                Icons.Default.Check,
+                                                contentDescription = "Selected",
+                                                tint = Color(0xFFFF0000),
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                },
+                                onClick = {
+                                    sortMenuExpanded = false
+                                    onChangeSort(option)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (tracks.isEmpty()) {
+                item(key = "empty_music", contentType = "card") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(Color(0xF5FFFFFF))
+                            .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(20.dp))
+                            .padding(20.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            if (isScanning) "Scanning audio files..." else "No songs visible.",
+                            fontSize = 13.sp,
+                            color = Color(0xFF737373)
+                        )
+                    }
+                }
+            } else {
+                // Single virtualized LazyColumn song list with stable keys and contentType
+                itemsIndexed(
+                    items = tracks,
+                    key = { _, item -> item.id },
+                    contentType = { _, _ -> "song" }
+                ) { idx, track ->
+                    val isFirst = idx == 0
+                    val isLast = idx == tracks.lastIndex
+                    val active = currentTrack?.id == track.id
+                    val isLastPlayedRow = !active && lastPlayedTrackId > 0L && track.id == lastPlayedTrackId
+                    val isFav = track.id.toString() in favoriteTrackIds
+                    val inPlaylist = track.id.toString() in playlistTrackIds
+                    val isQueuedNext = track.id in queuedSet
+                    var menuExpanded by remember(track.id) { mutableStateOf(false) }
+
+                    val shape = when {
+                        isFirst && isLast -> RoundedCornerShape(20.dp)
+                        isFirst -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+                        isLast -> RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp)
+                        else -> RoundedCornerShape(0.dp)
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(shape)
+                            .background(if (active) Color(0xFFF3F4F6) else Color(0xF7FFFFFF))
+                    ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onSelectTrack(idx) }
-                                .background(if (active) Color(0xFFF3F4F6) else Color.Transparent)
+                                .clickable { onSelectTrack(track) }
                                 .padding(start = 12.dp, end = 6.dp, top = 9.dp, bottom = 9.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -2158,14 +2157,36 @@ private fun MusicPlayerContent(
                                     .clip(RoundedCornerShape(10.dp))
                             )
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    track.title + if (isFav) " ★" else "",
-                                    fontSize = 14.sp,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = Color(0xFF171717),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        track.title + if (isFav) " ★" else "",
+                                        fontSize = 14.sp,
+                                        fontWeight = if (active || isLastPlayedRow) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (active && !isPlaying && snapshot.isRestoredFromStorage) accentColor else Color(0xFF171717),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (isLastPlayedRow || (active && !isPlaying && snapshot.isRestoredFromStorage)) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(99.dp))
+                                                .background(accentColor.copy(alpha = 0.12f))
+                                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                                        ) {
+                                            Text(
+                                                "Last played",
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = accentColor,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
                                 Text(
                                     buildString {
                                         append(track.artist)
@@ -2179,7 +2200,7 @@ private fun MusicPlayerContent(
                                 )
                             }
                             Text(
-                                formatDurationSec((track.durationMs / 1000L).toInt()),
+                                formatDurationMs(track.durationMs),
                                 fontSize = 11.sp,
                                 color = Color(0xFF737373)
                             )
@@ -2255,21 +2276,31 @@ private fun MusicPlayerContent(
                                 }
                             }
                         }
-                        if (idx < tracks.lastIndex) {
-                            HorizontalDivider(color = Color(0xFFF3F4F6))
+                        if (!isLast) {
+                            HorizontalDivider(
+                                color = Color(0xFFF1F5F9),
+                                modifier = Modifier.padding(horizontal = 12.dp)
+                            )
                         }
                     }
                 }
             }
 
-            // Small link at bottom of Music screen to manage hidden tracks in Settings
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                TextButton(onClick = onManageHiddenTracks) {
-                    Text(
-                        if (hiddenCount > 0) "Manage hidden tracks ($hiddenCount)" else "Manage hidden tracks",
-                        fontSize = 12.sp,
-                        color = Color(0xFF737373)
-                    )
+            item(key = "manage_hidden_footer", contentType = "footer") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp),
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    TextButton(onClick = onManageHiddenTracks) {
+                        Text(
+                            if (hiddenCount > 0) "Manage hidden tracks ($hiddenCount) · Audio filters"
+                            else "Manage hidden tracks · Audio filters",
+                            fontSize = 12.sp,
+                            color = Color(0xFF737373)
+                        )
+                    }
                 }
             }
         }
@@ -2278,13 +2309,13 @@ private fun MusicPlayerContent(
 
 @Composable
 private fun SettingsContent(
-    boundedWidth: Dp,
     accentColor: Color,
     selectedAppCount: Int,
     hasUsageAccess: Boolean,
     smsTrackingEnabled: Boolean,
     ringtones: List<String>,
     hideShortClips: Boolean,
+    shortClipFilteredCount: Int,
     hiddenTracks: List<LocalAudioTrack>,
     hiddenKeyCount: Int,
     onToggleHideShortClips: (Boolean) -> Unit,
@@ -2317,7 +2348,6 @@ private fun SettingsContent(
             Text("Hold for Shortcuts", fontSize = 12.sp, color = Color(0xFF737373))
         }
 
-        // Touch Grid Dot Accent Color Palette (live-updates background dots immediately)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2367,7 +2397,6 @@ private fun SettingsContent(
             }
         }
 
-        // Screen Time Apps Shortcut
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2402,7 +2431,6 @@ private fun SettingsContent(
             }
         }
 
-        // Hidden tracks & audio filters
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2435,7 +2463,15 @@ private fun SettingsContent(
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                     Text("Hide short clips (under 30s)", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Color(0xFF171717))
-                    Text("Filters clips shorter than 30 seconds without deleting them.", fontSize = 11.sp, color = Color(0xFF737373))
+                    Text(
+                        if (hideShortClips && shortClipFilteredCount > 0) {
+                            "Filtering $shortClipFilteredCount ${if (shortClipFilteredCount == 1) "clip" else "clips"} under 30s without deleting files."
+                        } else {
+                            "Filters clips shorter than 30 seconds without deleting them."
+                        },
+                        fontSize = 11.sp,
+                        color = Color(0xFF737373)
+                    )
                 }
                 Switch(
                     checked = hideShortClips,
@@ -2470,7 +2506,7 @@ private fun SettingsContent(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                "${track.artist} · ${formatDurationSec((track.durationMs / 1000L).toInt())}",
+                                "${track.artist} · ${formatDurationMs(track.durationMs)}",
                                 fontSize = 11.sp,
                                 color = Color(0xFF737373),
                                 maxLines = 1,
@@ -2488,7 +2524,6 @@ private fun SettingsContent(
             }
         }
 
-        // Local SMS Finance Tracking Toggle
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2510,7 +2545,6 @@ private fun SettingsContent(
             )
         }
 
-        // Alarm Ringtone Manager
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2591,28 +2625,22 @@ private fun SettingsContent(
 
 @Composable
 private fun ScreenTimeContent(
-    boundedWidth: Dp,
     selectedPackages: Set<String>,
     appStars: Map<String, Int>,
-    hasUsageAccess: Boolean,
-    usageRefreshTick: Int,
+    usageState: UsageCacheState,
     onChooseApps: () -> Unit,
-    onGrantUsageAccess: () -> Unit
+    onGrantUsageAccess: () -> Unit,
+    onRefreshBackground: () -> Unit
 ) {
-    val context = LocalContext.current
     var showLast24h by remember { mutableStateOf(false) }
 
-    val appLabels = remember(usageRefreshTick) {
-        UsageStatsHelper.getInstalledApps(context).associate { it.packageName to it.label }
+    // Render instantly from cached StateFlow maps; refresh quietly in background on open
+    LaunchedEffect(Unit) {
+        onRefreshBackground()
     }
-    val usageMap = remember(selectedPackages, hasUsageAccess, usageRefreshTick, showLast24h) {
-        if (hasUsageAccess && selectedPackages.isNotEmpty()) {
-            if (showLast24h) UsageStatsHelper.getLast24HoursAppUsageMinutes(context, selectedPackages)
-            else UsageStatsHelper.getTodayAppUsageMinutes(context, selectedPackages)
-        } else {
-            emptyMap()
-        }
-    }
+
+    val appLabels = usageState.appLabels
+    val usageMap = if (showLast24h) usageState.last24hUsageMap else usageState.todayUsageMap
     val ringSlices = remember(selectedPackages, usageMap, appLabels) {
         buildRingSlices(selectedPackages, usageMap, appLabels)
     }
@@ -2640,7 +2668,7 @@ private fun ScreenTimeContent(
             }
         }
 
-        if (!hasUsageAccess) {
+        if (!usageState.hasUsageAccess) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2660,7 +2688,6 @@ private fun ScreenTimeContent(
                 }
             }
         } else {
-            // Today vs Last 24h fallback toggle (handy right after midnight)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -2686,7 +2713,6 @@ private fun ScreenTimeContent(
                 }
             }
 
-            // Ring Breakdown donut chart matching Home Row 2
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2704,7 +2730,6 @@ private fun ScreenTimeContent(
                 )
             }
 
-            // Vertical app usage list
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2714,7 +2739,9 @@ private fun ScreenTimeContent(
                     .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                val sortedPkgs = selectedPackages.sortedByDescending { usageMap[it] ?: 0 }
+                val sortedPkgs = remember(selectedPackages, usageMap) {
+                    selectedPackages.sortedByDescending { usageMap[it] ?: 0 }
+                }
                 if (sortedPkgs.isEmpty()) {
                     Text("No apps selected yet.", fontSize = 13.sp, color = Color(0xFF737373))
                 } else {
@@ -2765,43 +2792,569 @@ private fun ScreenTimeContent(
     }
 }
 
+private data class CalendarGridCell(
+    val dateKey: String,
+    val dayNumber: Int,
+    val inCurrentMonth: Boolean,
+    val isToday: Boolean
+)
+
 @Composable
-private fun CalendarContent(boundedWidth: Dp, ringtones: List<String>) {
-    val todayLabel = remember {
-        SimpleDateFormat("EEEE, MMMM d", Locale.getDefault()).format(Calendar.getInstance().time)
+private fun CalendarContent(
+    accentColor: Color,
+    ringtones: List<String>,
+    entries: List<CalendarEntry>,
+    onAddEvent: (String, String) -> Unit,
+    onAddAlarm: (String, String, Int, Int, String) -> Unit,
+    onRescheduleEntry: (String, String) -> Unit,
+    onDeleteEntry: (String) -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val todayCal = remember { Calendar.getInstance() }
+    val todayKey = remember(todayCal) { formatDateKey(todayCal) }
+    val todayLabel = remember(todayCal) {
+        SimpleDateFormat("EEEE, MMMM d", Locale.getDefault()).format(todayCal.time)
     }
-    Column(
-        modifier = Modifier
-            .widthIn(max = 560.dp)
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
-            .padding(top = 18.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Text("Calendar & Alarms", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color(0xFF171717))
+
+    var displayedYear by remember { mutableIntStateOf(todayCal.get(Calendar.YEAR)) }
+    var displayedMonth by remember { mutableIntStateOf(todayCal.get(Calendar.MONTH)) }
+    var selectedDateKey by remember { mutableStateOf(todayKey) }
+
+    var showEventDialog by remember { mutableStateOf(false) }
+    var showAlarmDialog by remember { mutableStateOf(false) }
+
+    // Long-press drag-to-reschedule tracking (cell bounds recorded in root coordinates)
+    val cellBoundsMap = remember { mutableStateMapOf<String, Rect>() }
+    var draggingEntry by remember { mutableStateOf<CalendarEntry?>(null) }
+    var dragFingerRoot by remember { mutableStateOf(Offset.Zero) }
+    var hoveredDateKey by remember { mutableStateOf<String?>(null) }
+
+    // Build all 42 cells (6 rows × 7 cols) strictly using java.util.Calendar
+    val monthHeaderLabel = remember(displayedYear, displayedMonth) {
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.YEAR, displayedYear)
+            set(Calendar.MONTH, displayedMonth)
+            set(Calendar.DAY_OF_MONTH, 1)
+        }
+        SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(cal.time)
+    }
+    val gridCells = remember(displayedYear, displayedMonth, todayKey) {
+        val firstOfMonth = Calendar.getInstance().apply {
+            set(Calendar.YEAR, displayedYear)
+            set(Calendar.MONTH, displayedMonth)
+            set(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.HOUR_OF_DAY, 12)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val leadingOffset = firstOfMonth.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY
+        val cursor = (firstOfMonth.clone() as Calendar).apply {
+            add(Calendar.DAY_OF_YEAR, -leadingOffset)
+        }
+        List(42) {
+            val key = formatDateKey(cursor)
+            val cell = CalendarGridCell(
+                dateKey = key,
+                dayNumber = cursor.get(Calendar.DAY_OF_MONTH),
+                inCurrentMonth = cursor.get(Calendar.MONTH) == displayedMonth &&
+                    cursor.get(Calendar.YEAR) == displayedYear,
+                isToday = key == todayKey
+            )
+            cursor.add(Calendar.DAY_OF_YEAR, 1)
+            cell
+        }
+    }
+
+    val datesWithEntries = remember(entries) { entries.map { it.dateKey }.toSet() }
+    val selectedEntries = remember(entries, selectedDateKey) {
+        entries.filter { it.dateKey == selectedDateKey }
+            .sortedWith(compareByDescending<CalendarEntry> { it.isAlarm }.thenBy { it.hour * 60 + it.minute })
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Single scrollable container (NO nested LazyVerticalGrid or inner verticalScroll)
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .background(Color(0xF5FFFFFF))
-                .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(20.dp))
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .widthIn(max = 560.dp)
+                .fillMaxSize()
+                .align(Alignment.TopCenter)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(top = 24.dp, bottom = 96.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Text(todayLabel, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF171717))
-            Text(
-                "Saved alarm tones: ${ringtones.joinToString(", ")}",
-                fontSize = 12.sp,
-                color = Color(0xFF737373)
-            )
+            Text("Calendar & Alarms", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color(0xFF171717))
+
+            // Top summary card (preserved)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xF5FFFFFF))
+                    .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(20.dp))
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(todayLabel, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF171717))
+                Text(
+                    "Saved alarm tones: ${ringtones.joinToString(", ")}",
+                    fontSize = 12.sp,
+                    color = Color(0xFF737373)
+                )
+            }
+
+            // Always-visible 6×7 Monthly Calendar Card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color.White)
+                    .border(1.dp, Color(0xFFE5E7EB), RoundedCornerShape(20.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = {
+                            if (displayedMonth == 0) {
+                                displayedMonth = 11
+                                displayedYear--
+                            } else {
+                                displayedMonth--
+                            }
+                        },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        ChevronIcon(
+                            direction = ChevronDirection.LEFT,
+                            color = Color(0xFF0A0A0A),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Text(
+                        monthHeaderLabel,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF0A0A0A)
+                    )
+                    IconButton(
+                        onClick = {
+                            if (displayedMonth == 11) {
+                                displayedMonth = 0
+                                displayedYear++
+                            } else {
+                                displayedMonth++
+                            }
+                        },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        ChevronIcon(
+                            direction = ChevronDirection.RIGHT,
+                            color = Color(0xFF0A0A0A),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
+                // Weekday header row (Sun–Sat)
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat").forEach { wd ->
+                        Text(
+                            text = wd,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFF6B7280),
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                // Non-scrolling Column of 6 Rows × 7 weighted Box cells (44dp tall each)
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    for (row in 0 until 6) {
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            for (col in 0 until 7) {
+                                val cell = gridCells[row * 7 + col]
+                                val isSelected = cell.dateKey == selectedDateKey
+                                val isHovered = draggingEntry != null && hoveredDateKey == cell.dateKey
+                                val hasDot = cell.dateKey in datesWithEntries
+
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(44.dp)
+                                        .onGloballyPositioned { coords ->
+                                            cellBoundsMap[cell.dateKey] = coords.boundsInRoot()
+                                        }
+                                        .clickable {
+                                            selectedDateKey = cell.dateKey
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                when {
+                                                    isSelected -> Color(0xFF171717)
+                                                    isHovered -> accentColor.copy(alpha = 0.16f)
+                                                    else -> Color.Transparent
+                                                }
+                                            )
+                                            .then(
+                                                when {
+                                                    isHovered -> Modifier.border(1.5.dp, accentColor, CircleShape)
+                                                    cell.isToday && !isSelected -> Modifier.border(1.5.dp, accentColor, CircleShape)
+                                                    else -> Modifier
+                                                }
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = cell.dayNumber.toString(),
+                                            fontSize = 13.sp,
+                                            fontWeight = if (isSelected || cell.isToday) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = when {
+                                                isSelected -> Color.White
+                                                cell.inCurrentMonth -> Color(0xFF0A0A0A)
+                                                else -> Color(0xFFA3A3A3)
+                                            },
+                                            maxLines = 1
+                                        )
+                                    }
+                                    if (hasDot) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .padding(bottom = 2.dp)
+                                                .size(5.dp)
+                                                .clip(CircleShape)
+                                                .background(if (isSelected) Color.White else Color(0xFFEF4444))
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Selected Day Events & Alarms section
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xF5FFFFFF))
+                    .border(1.dp, Color(0xFFE5E7EB), RoundedCornerShape(20.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    "Events & Alarms · ${dateKeyToPrettyLabel(selectedDateKey)}",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF171717)
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = { showEventDialog = true },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF171717)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("+ Add Event", fontSize = 12.sp, color = Color.White, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { showAlarmDialog = true },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("+ Set Alarm", fontSize = 12.sp, color = Color(0xFF171717), maxLines = 1)
+                    }
+                }
+
+                if (selectedEntries.isEmpty()) {
+                    Text(
+                        "No events or alarms on this date.",
+                        fontSize = 12.sp,
+                        color = Color(0xFF737373)
+                    )
+                } else {
+                    Text(
+                        "Long-press an item and drag it onto a calendar date to reschedule.",
+                        fontSize = 11.sp,
+                        color = Color(0xFF737373)
+                    )
+                    selectedEntries.forEachIndexed { idx, entry ->
+                        var rowOriginRoot by remember(entry.id) { mutableStateOf(Offset.Zero) }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onGloballyPositioned { rowOriginRoot = it.boundsInRoot().topLeft }
+                                .pointerInput(entry.id, gridCells) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = { localOffset ->
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            draggingEntry = entry
+                                            val rootPt = rowOriginRoot + localOffset
+                                            dragFingerRoot = rootPt
+                                            hoveredDateKey = cellBoundsMap.entries
+                                                .firstOrNull { (_, rect) -> rect.contains(rootPt) }?.key
+                                        },
+                                        onDrag = { change, _ ->
+                                            change.consume()
+                                            val rootPt = rowOriginRoot + change.position
+                                            dragFingerRoot = rootPt
+                                            hoveredDateKey = cellBoundsMap.entries
+                                                .firstOrNull { (_, rect) -> rect.contains(rootPt) }?.key
+                                        },
+                                        onDragEnd = {
+                                            val target = hoveredDateKey
+                                            val dragged = draggingEntry
+                                            if (dragged != null && target != null && target != dragged.dateKey) {
+                                                onRescheduleEntry(dragged.id, target)
+                                                selectedDateKey = target
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                            draggingEntry = null
+                                            hoveredDateKey = null
+                                        },
+                                        onDragCancel = {
+                                            draggingEntry = null
+                                            hoveredDateKey = null
+                                        }
+                                    )
+                                }
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (draggingEntry?.id == entry.id) Color(0xFFF3F4F6)
+                                    else Color(0xFFF9FAFB)
+                                )
+                                .border(1.dp, Color(0xFFE5E7EB), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(if (entry.isAlarm) accentColor else Color(0xFF171717))
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        entry.title,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Color(0xFF171717),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        if (entry.isAlarm) "${formatAlarmTime(entry.hour, entry.minute)} · ${entry.ringtoneName}"
+                                        else "Event",
+                                        fontSize = 11.sp,
+                                        color = Color(0xFF737373),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { onDeleteEntry(entry.id) },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = "Delete",
+                                    tint = Color(0xFFEF4444),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                        if (idx < selectedEntries.lastIndex) {
+                            Spacer(Modifier.height(2.dp))
+                        }
+                    }
+                }
+            }
         }
+
+        // Floating pill preview during long-press drag-to-reschedule
+        val dragged = draggingEntry
+        if (dragged != null) {
+            Box(
+                modifier = Modifier
+                    .zIndex(30f)
+                    .offset {
+                        IntOffset(
+                            x = (dragFingerRoot.x - 80f).roundToInt(),
+                            y = (dragFingerRoot.y - 120f).roundToInt()
+                        )
+                    }
+                    .shadow(10.dp, RoundedCornerShape(99.dp))
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(Color(0xFF171717))
+                    .padding(horizontal = 14.dp, vertical = 7.dp)
+            ) {
+                Text(
+                    dragged.title,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+
+    if (showEventDialog) {
+        var eventTitle by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showEventDialog = false },
+            containerColor = Color.White,
+            title = { Text("Add Event", fontWeight = FontWeight.SemiBold, color = Color(0xFF171717)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(dateKeyToPrettyLabel(selectedDateKey), fontSize = 12.sp, color = Color(0xFF737373))
+                    OutlinedTextField(
+                        value = eventTitle,
+                        onValueChange = { eventTitle = it },
+                        placeholder = { Text("Event title") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onAddEvent(selectedDateKey, eventTitle.ifBlank { "Event" })
+                        showEventDialog = false
+                    }
+                ) { Text("Save", color = Color(0xFF171717), fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEventDialog = false }) { Text("Cancel", color = Color(0xFF737373)) }
+            }
+        )
+    }
+
+    if (showAlarmDialog) {
+        var alarmTitle by remember { mutableStateOf("") }
+        var hour24 by remember { mutableIntStateOf(7) }
+        var minute by remember { mutableIntStateOf(30) }
+        var selectedTone by remember { mutableStateOf(ringtones.firstOrNull() ?: "Qan Morning") }
+        AlertDialog(
+            onDismissRequest = { showAlarmDialog = false },
+            containerColor = Color.White,
+            title = { Text("Set Alarm", fontWeight = FontWeight.SemiBold, color = Color(0xFF171717)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(dateKeyToPrettyLabel(selectedDateKey), fontSize = 12.sp, color = Color(0xFF737373))
+                    OutlinedTextField(
+                        value = alarmTitle,
+                        onValueChange = { alarmTitle = it },
+                        placeholder = { Text("Alarm label") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    // Time picker row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            TextButton(onClick = { hour24 = (hour24 + 1) % 24 }) { Text("▲", color = Color(0xFF171717)) }
+                            Text(
+                                (if (hour24 % 12 == 0) 12 else hour24 % 12).toString().padStart(2, '0'),
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF171717)
+                            )
+                            TextButton(onClick = { hour24 = (hour24 + 23) % 24 }) { Text("▼", color = Color(0xFF171717)) }
+                        }
+                        Text(":", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color(0xFF171717))
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            TextButton(onClick = { minute = (minute + 5) % 60 }) { Text("▲", color = Color(0xFF171717)) }
+                            Text(
+                                minute.toString().padStart(2, '0'),
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF171717)
+                            )
+                            TextButton(onClick = { minute = (minute + 55) % 60 }) { Text("▼", color = Color(0xFF171717)) }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedButton(onClick = { hour24 = (hour24 + 12) % 24 }) {
+                            Text(if (hour24 >= 12) "PM" else "AM", fontSize = 12.sp, color = Color(0xFF171717))
+                        }
+                    }
+                    // Saved alarm tones picker (includes Qan Morning)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Alarm tone", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Color(0xFF525252))
+                        ringtones.forEach { tone ->
+                            val activeTone = tone == selectedTone
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (activeTone) Color(0xFFF3F4F6) else Color.White)
+                                    .border(
+                                        1.dp,
+                                        if (activeTone) Color(0xFF171717) else Color(0xFFE5E7EB),
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable { selectedTone = tone }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(tone, fontSize = 12.sp, color = Color(0xFF171717))
+                                if (activeTone) {
+                                    Icon(Icons.Default.Check, contentDescription = null, tint = accentColor, modifier = Modifier.size(14.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onAddAlarm(selectedDateKey, alarmTitle.ifBlank { "Alarm" }, hour24, minute, selectedTone)
+                        showAlarmDialog = false
+                    }
+                ) { Text("Set Alarm", color = Color(0xFF171717), fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAlarmDialog = false }) { Text("Cancel", color = Color(0xFF737373)) }
+            }
+        )
     }
 }
 
 @Composable
 private fun FinanceContent(
-    boundedWidth: Dp,
     monthReceived: Float,
     monthSpent: Float,
     smsTrackingEnabled: Boolean,
@@ -2880,64 +3433,110 @@ private fun FinanceContent(
     }
 }
 
+/**
+ * Interactive SwiftPieces Dot-Matrix Touch Grid:
+ * - Pre-computes dot coordinates on size change only
+ * - Frame loop stops completely when no finger is touching and all ripples have faded
+ * - Pointer, ripple, and frame-clock reads happen strictly inside the Canvas draw block
+ *   so background motion never triggers recomposition of Home, Music, Calendar, or Screen Time
+ */
 @Composable
-private fun DotMatrixTouchGrid(accent: Color, pointerPos: Offset?, ripples: List<DotRipple>) {
-    var frameMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(pointerPos, ripples) {
-        while (pointerPos != null || ripples.any { (System.currentTimeMillis() - it.startedAtMs) < 2200L }) {
-            frameMs = System.currentTimeMillis()
-            delay(16L)
+private fun DotMatrixTouchGrid(accent: Color, state: TouchGridState) {
+    val density = LocalDensity.current
+    val spacingPx = with(density) { 24.dp.toPx() }
+    val baseRadius = with(density) { 1.6.dp.toPx() }
+    val extraRadius = with(density) { 4.0.dp.toPx() }
+    val touchRadius = with(density) { 112.dp.toPx() }
+    val waveSpeedPxPerSec = with(density) { 520.dp.toPx() }
+    val waveBand = with(density) { 66.dp.toPx() }
+
+    val frameMs = remember { mutableLongStateOf(0L) }
+    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+    val dotOffsets = remember(canvasSize, spacingPx) {
+        if (canvasSize.width <= 0 || canvasSize.height <= 0 || spacingPx <= 0f) {
+            emptyList()
+        } else {
+            val pts = ArrayList<Offset>((canvasSize.width / spacingPx).toInt() * (canvasSize.height / spacingPx).toInt())
+            var y = spacingPx / 2f
+            while (y < canvasSize.height) {
+                var x = spacingPx / 2f
+                while (x < canvasSize.width) {
+                    pts.add(Offset(x, y))
+                    x += spacingPx
+                }
+                y += spacingPx
+            }
+            pts
         }
     }
 
+    LaunchedEffect(state.activeTick) {
+        while (state.pruneExpired(System.currentTimeMillis())) {
+            withFrameNanos {
+                frameMs.longValue = System.currentTimeMillis()
+            }
+        }
+        frameMs.longValue = System.currentTimeMillis()
+    }
+
     val restColor = Color(0xFFD4D4D8)
-    Canvas(modifier = Modifier.fillMaxSize()) {
-        val spacing = 24.dp.toPx()
-        val baseRadius = 1.6.dp.toPx()
-        val extraRadius = 4.0.dp.toPx()
-        val touchRadius = 112.dp.toPx()
-        val waveSpeedPxPerSec = 520.dp.toPx()
-        val waveBand = 66.dp.toPx()
+    Canvas(
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { coords ->
+                if (coords.size != canvasSize) canvasSize = coords.size
+            }
+    ) {
+        val pointerPos = state.pointerPos
+        val ripples = state.ripples
+        val nowMs = frameMs.longValue
+        val halfPi = Math.PI / 2.0
 
-        var y = spacing / 2f
-        while (y < size.height) {
-            var x = spacing / 2f
-            while (x < size.width) {
-                val p = Offset(x, y)
-                var energy = 0f
+        for (i in dotOffsets.indices) {
+            val p = dotOffsets[i]
+            var energy = 0f
 
-                if (pointerPos != null) {
-                    val dist = hypot((x - pointerPos.x).toDouble(), (y - pointerPos.y).toDouble()).toFloat()
-                    if (dist < touchRadius) {
-                        val t = 1f - dist / touchRadius
-                        energy = maxOf(energy, t * t * (3f - 2f * t))
-                    }
+            if (pointerPos != null) {
+                val dx = p.x - pointerPos.x
+                val dy = p.y - pointerPos.y
+                val distSq = dx * dx + dy * dy
+                if (distSq < touchRadius * touchRadius) {
+                    val dist = kotlin.math.sqrt(distSq)
+                    val t = 1f - dist / touchRadius
+                    energy = maxOf(energy, t * t * (3f - 2f * t))
                 }
+            }
 
-                for (rp in ripples) {
-                    val waveRadius = ((frameMs - rp.startedAtMs) / 1000f) * waveSpeedPxPerSec
-                    if (waveRadius < rp.maxRadius + waveBand) {
-                        val dist = hypot((x - rp.center.x).toDouble(), (y - rp.center.y).toDouble()).toFloat()
+            if (ripples.isNotEmpty()) {
+                for (rIdx in ripples.indices) {
+                    val rp = ripples[rIdx]
+                    val waveRadius = ((nowMs - rp.startedAtMs) / 1000f) * waveSpeedPxPerSec
+                    if (waveRadius in 0f..(rp.maxRadius + waveBand)) {
+                        val dx = p.x - rp.center.x
+                        val dy = p.y - rp.center.y
+                        val dist = kotlin.math.sqrt(dx * dx + dy * dy)
                         val bandDist = abs(dist - waveRadius)
                         if (bandDist < waveBand) {
                             val fade = (1f - (waveRadius / rp.maxRadius).coerceIn(0f, 1f))
-                            val shape = cos((bandDist / waveBand) * (Math.PI / 2.0)).toFloat()
+                            val shape = cos((bandDist / waveBand) * halfPi).toFloat()
                             energy = maxOf(energy, shape * shape * fade)
                         }
                     }
                 }
+            }
 
-                val r = baseRadius + energy * extraRadius
-                val dotColor = Color(
+            val r = baseRadius + energy * extraRadius
+            val dotColor = if (energy <= 0.001f) {
+                restColor
+            } else {
+                Color(
                     red = restColor.red + (accent.red - restColor.red) * energy,
                     green = restColor.green + (accent.green - restColor.green) * energy,
                     blue = restColor.blue + (accent.blue - restColor.blue) * energy,
                     alpha = 1f
                 )
-                drawCircle(color = dotColor, radius = r, center = p)
-                x += spacing
             }
-            y += spacing
+            drawCircle(color = dotColor, radius = r, center = p)
         }
     }
 }
@@ -2957,6 +3556,40 @@ private fun FinanceTile(label: String, value: String, onClick: () -> Unit) {
     ) {
         Text(label, fontSize = 12.sp, color = Color(0xFF525252))
         Text(value, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color(0xFF171717))
+    }
+}
+
+private enum class ChevronDirection { LEFT, RIGHT, DOWN }
+
+@Composable
+private fun ChevronIcon(direction: ChevronDirection, color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val path = Path().apply {
+            when (direction) {
+                ChevronDirection.LEFT -> {
+                    moveTo(w * 0.65f, h * 0.20f)
+                    lineTo(w * 0.30f, h * 0.50f)
+                    lineTo(w * 0.65f, h * 0.80f)
+                }
+                ChevronDirection.RIGHT -> {
+                    moveTo(w * 0.35f, h * 0.20f)
+                    lineTo(w * 0.70f, h * 0.50f)
+                    lineTo(w * 0.35f, h * 0.80f)
+                }
+                ChevronDirection.DOWN -> {
+                    moveTo(w * 0.20f, h * 0.35f)
+                    lineTo(w * 0.50f, h * 0.68f)
+                    lineTo(w * 0.80f, h * 0.35f)
+                }
+            }
+        }
+        drawPath(
+            path = path,
+            color = color,
+            style = Stroke(width = 2.6f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
     }
 }
 

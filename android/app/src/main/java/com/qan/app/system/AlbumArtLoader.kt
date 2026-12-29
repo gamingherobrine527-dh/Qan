@@ -13,38 +13,59 @@ import android.util.Size
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Fault-tolerant, dependency-free album artwork loader backed by an LruCache on Dispatchers.IO.
- * Tries three independent sources per track (loadThumbnail -> embeddedPicture -> legacy albumart).
- * Never caches null results so re-scans or newly granted permissions can retry cleanly.
+ * Throttled, fault-tolerant, dependency-free album artwork loader.
+ * - Max decoded dimension: 192px (inJustDecodeBounds + inSampleSize)
+ * - Bounded LruCache (36 entries)
+ * - Negative-miss cache (cleared only on manual Rescan or permission grant) so tracks
+ *   with no embedded cover art aren't re-decoded on every scroll
+ * - Semaphore(2) caps concurrent disk I/O / MediaMetadataRetriever decodes on Dispatchers.IO
  */
 object AlbumArtLoader {
-    private const val TARGET_SIZE_PX = 256
-    private const val CACHE_MAX_ENTRIES = 56
+    private const val TARGET_SIZE_PX = 192
+    private const val CACHE_MAX_ENTRIES = 36
 
     private val memoryCache = object : LruCache<Long, ImageBitmap>(CACHE_MAX_ENTRIES) {}
+    private val missedTrackIds: MutableSet<Long> = ConcurrentHashMap.newKeySet()
+    private val decodeSemaphore = Semaphore(permits = 2)
 
     fun getCached(songId: Long): ImageBitmap? = memoryCache.get(songId)
 
+    fun isKnownMissing(songId: Long): Boolean = songId in missedTrackIds
+
     fun clearCache() {
         memoryCache.evictAll()
+        missedTrackIds.clear()
     }
 
     suspend fun load(context: Context, track: LocalAudioTrack): ImageBitmap? {
         getCached(track.id)?.let { return it }
+        if (isKnownMissing(track.id)) return null
 
         val appContext = context.applicationContext
-        val loaded: ImageBitmap? = withContext(Dispatchers.IO) {
-            val bitmap = decodeFromThreeSources(appContext, track)
-            bitmap?.asImageBitmap()
-        }
+        return decodeSemaphore.withPermit {
+            // Re-check caches after acquiring permit in case another row just finished
+            getCached(track.id)?.let { return@withPermit it }
+            if (isKnownMissing(track.id)) return@withPermit null
 
-        if (loaded != null) {
-            memoryCache.put(track.id, loaded)
+            val loaded: ImageBitmap? = withContext(Dispatchers.IO) {
+                val bitmap = decodeFromThreeSources(appContext, track)
+                bitmap?.asImageBitmap()
+            }
+
+            if (loaded != null) {
+                missedTrackIds.remove(track.id)
+                memoryCache.put(track.id, loaded)
+            } else {
+                missedTrackIds.add(track.id)
+            }
+            loaded
         }
-        return loaded
     }
 
     private fun decodeFromThreeSources(context: Context, track: LocalAudioTrack): Bitmap? {
@@ -62,7 +83,7 @@ object AlbumArtLoader {
                     Size(TARGET_SIZE_PX, TARGET_SIZE_PX),
                     null
                 )
-                if (thumb != null) return thumb
+                if (thumb != null) return scaleDownIfNeeded(thumb, TARGET_SIZE_PX)
             } catch (_: Exception) {
                 // Fall through to album URI / embedded picture
             }
@@ -78,7 +99,7 @@ object AlbumArtLoader {
                         Size(TARGET_SIZE_PX, TARGET_SIZE_PX),
                         null
                     )
-                    if (albumThumb != null) return albumThumb
+                    if (albumThumb != null) return scaleDownIfNeeded(albumThumb, TARGET_SIZE_PX)
                 } catch (_: Exception) {
                     // Fall through to embedded picture
                 }
@@ -121,11 +142,24 @@ object AlbumArtLoader {
                     if (decoded != null) return decoded
                 }
             } catch (_: Exception) {
-                // All 3 sources failed; return null (never cached)
+                // All 3 sources failed; caller records ID in negative-miss set
             }
         }
 
         return null
+    }
+
+    private fun scaleDownIfNeeded(bitmap: Bitmap, maxDimPx: Int): Bitmap {
+        val largest = maxOf(bitmap.width, bitmap.height)
+        if (largest <= maxDimPx) return bitmap
+        val ratio = maxDimPx.toFloat() / largest.toFloat()
+        val w = (bitmap.width * ratio).toInt().coerceAtLeast(1)
+        val h = (bitmap.height * ratio).toInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(bitmap, w, h, true)
+        if (scaled !== bitmap) {
+            bitmap.recycle()
+        }
+        return scaled
     }
 
     private fun decodeSampledByteArray(bytes: ByteArray, maxDimPx: Int): Bitmap? {
@@ -138,15 +172,16 @@ object AlbumArtLoader {
         val sampleSize = computeInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, maxDimPx)
         val decodeOpts = BitmapFactory.Options().apply {
             inSampleSize = sampleSize
-            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inPreferredConfig = Bitmap.Config.RGB_565
         }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
+        return scaleDownIfNeeded(decoded, maxDimPx)
     }
 
     private fun computeInSampleSize(width: Int, height: Int, maxDimPx: Int): Int {
         var inSampleSize = 1
         val largest = maxOf(width, height)
-        while ((largest / inSampleSize) > maxDimPx) {
+        while ((largest / (inSampleSize * 2)) >= maxDimPx) {
             inSampleSize *= 2
         }
         return inSampleSize.coerceAtLeast(1)
